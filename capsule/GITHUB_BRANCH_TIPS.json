@@ -1,0 +1,20 @@
+{
+  "repository": "studioengineeclipse/engine-eclipse-beta-portal",
+  "visibility": "private",
+  "default_branch": "main",
+  "clone_url": "https://github.com/studioengineeclipse/engine-eclipse-beta-portal.git",
+  "repository_id": 1238257771,
+  "captured_at": "2026-08-27T00:56:00-07:00",
+  "branches": {
+    "deploy/b1mu-capsule-artifact": "6246503ff230d447b79d65b9d455c3794e540422",
+    "deploy/b1mu-fantasy-edge-omega-live-draft": "df5895a61924bd382a4d51391611dd9075b2e6ae",
+    "deploy/b1mu-fantasy-edge-omega-proof-lock-20260818": "573e95aaecf26da4f09e989bd297b520e4dbd2a5",
+    "deploy/b1mu-fantasy-edge-omega-render-fix": "e0d9ae98d011472f82f1fb37185afc570b1cc11b",
+    "feature/security-foundation": "be15dab4c61b9267bca8352a250f21e955e461be",
+    "kagenashi-prompt-public": "7e693e9d3f1164255f391fdc750e437e7683e9a3",
+    "main": "8b59621bfb5ccc45d7349b882f43566a190b85a9",
+    "work/b1mu-postgres-activation-tdd": "8663ac01d3025e702e0bc015c047dcf93dec6546"
+  },
+  "canonical_fantasy_edge_branch": "deploy/b1mu-fantasy-edge-omega-render-fix",
+  "note": "These are original GitHub commit identities. The offline snapshot Git bundle uses synthetic commits and does not claim those SHA identities."
+}

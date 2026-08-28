@@ -1,0 +1,20 @@
+{
+  "sourceCapsule": "B1MU_FANTASY_EDGE_TOTAL_CLONE_CAPSULE_20260827.zip",
+  "capsuleCreated": "2026-08-27",
+  "capsuleFileCount": 1317,
+  "manifestEntries": 1102,
+  "manifestVerification": "PASS",
+  "verifiedAt": "2026-08-28T18:57:36Z",
+  "verificationMethod": "sha256sum -c MASTER_MANIFEST.sha256 over the fully extracted capsule",
+  "originalPrivateRepository": "studioengineeclipse/engine-eclipse-beta-portal",
+  "priorDeployment": {
+    "url": "https://b1mu-fantasy-edge.s-eclipse.chatgpt.site",
+    "platform": "ChatGPT Sites",
+    "lastVerifiedVersion": 7
+  },
+  "sourceSnapshots": {
+    "phase-a": "packages/{contracts,sleeper,state} — ported verbatim",
+    "live-draft-upgraded": "packages/engine + web UI — ported verbatim except one documented import swap"
+  },
+  "note": "Offline snapshot branch commits in the capsule are synthetic recovery commits and do not claim original GitHub SHA identity. Original branch tips are preserved in GITHUB_BRANCH_TIPS.json."
+}

@@ -1,0 +1,14 @@
+{
+  "name": "B1μ Fantasy Edge Ω",
+  "short_name": "Fantasy Edge Ω",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#070b12",
+  "theme_color": "#070b12",
+  "description": "Private Sleeper intelligence workspace for phone and computer",
+  "icons": [
+    { "src": "/omega-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/omega-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

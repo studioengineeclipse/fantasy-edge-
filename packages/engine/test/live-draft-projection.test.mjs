@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { selectPrimaryDraft, shouldRunDeepDraftAnalysis, projectLiveFeed } from '../server/fantasy/live-draft-projection.mjs';
+
+test('active drafting state outranks upcoming and completed drafts', () => {
+  const drafts = [
+    { draft_id: 'done', status: 'complete', start_time: 1 },
+    { draft_id: 'soon', status: 'pre_draft', start_time: 300 },
+    { draft_id: 'live', status: 'drafting', start_time: 200 },
+  ];
+  assert.equal(selectPrimaryDraft(drafts)?.draft_id, 'live');
+});
+
+test('when no draft is active, nearest upcoming draft wins before latest completed history', () => {
+  const drafts = [
+    { draft_id: 'done', status: 'complete', start_time: 200 },
+    { draft_id: 'later', status: 'pre_draft', start_time: 500 },
+    { draft_id: 'soon', status: 'pre_draft', start_time: 300 },
+  ];
+  assert.equal(selectPrimaryDraft(drafts)?.draft_id, 'soon');
+});
+
+test('every new pick triggers autonomous deep draft feedback while other material triggers remain supported', () => {
+  assert.equal(shouldRunDeepDraftAnalysis(['NEW_PICK']), true);
+  assert.equal(shouldRunDeepDraftAnalysis(['NEW_PICK', 'TOP_CANDIDATE_REMOVED']), true);
+  assert.equal(shouldRunDeepDraftAnalysis(['USER_ON_CLOCK']), true);
+});
+
+test('live feed is factual, ordered newest-first, and does not label inference as Sleeper fact', () => {
+  const state = { picks: [
+    { pickNo: 1, playerName: 'Alpha', position: 'RB', team: 'BUF', rosterId: 1 },
+    { pickNo: 2, playerName: 'Beta', position: 'WR', team: 'PHI', rosterId: 2 },
+  ] };
+  const feed = projectLiveFeed(state);
+  assert.equal(feed[0].pickNo, 2);
+  assert.equal(feed[0].classification, 'SLEEPER_OBSERVATION');
+  assert.match(feed[0].text, /Beta/);
+});
+
+test('persisted Omega history projects only an analysis bound to the current draft state version', async () => {
+  const { selectOmegaForState } = await import('../server/fantasy/live-draft-projection.mjs');
+  const messages = [
+    { stateVersion: 4, message: { status: 'OLD' } },
+    { stateVersion: 6, message: { status: 'CURRENT' } },
+    { stateVersion: 5, message: { status: 'STALE_LATE_WRITE' } },
+  ];
+  assert.deepEqual(selectOmegaForState(messages, 6), { status: 'CURRENT' });
+  assert.equal(selectOmegaForState(messages, 7), null);
+});

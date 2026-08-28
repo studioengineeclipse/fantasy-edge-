@@ -1,0 +1,108 @@
+// Mutation probes, in the spirit of the capsule's scripts/mutation-check.mjs.
+//
+// A passing test suite proves the tests run; it does not prove they would
+// notice if a guarantee were removed. Each probe here deliberately breaks one
+// invariant and asserts that something rejects it. A probe that "passes" by
+// being silently accepted is a failure.
+
+import assert from 'node:assert/strict';
+
+import { createDraftState } from '../packages/engine/server/fantasy/live-draft-core.mjs';
+import { projectLeagueIntelligence } from '../packages/engine/server/fantasy/league-intelligence-core.mjs';
+import { buildLeagueIntelligenceContext } from '../packages/engine/server/fantasy/sleeper-normalize.mjs';
+import { resolveSleeperTarget } from '../api/_lib/sleeper-allowlist.mjs';
+import { createPrefsCookie, readPrefs, readSession, createSessionCookie } from '../api/_lib/session.mjs';
+import { sha256Hex } from '../packages/hash/src/sha256.mjs';
+
+const SECRET = 'a-session-secret-that-is-long-enough-for-hmac';
+const probes = [];
+
+function probe(name, fn) {
+  try {
+    fn();
+    probes.push({ name, detected: true });
+  } catch (error) {
+    probes.push({ name, detected: false, reason: error.message });
+  }
+}
+
+// 1. A forged session signature must not authenticate.
+probe('forged session signature is rejected', () => {
+  const raw = createSessionCookie(SECRET).split(';')[0].split('=')[1];
+  const payload = raw.slice(0, raw.lastIndexOf('.'));
+  assert.equal(readSession(SECRET, `b1mu_session=${payload}.forged-signature`), null);
+});
+
+// 2. A prefs cookie must not be replayable as a session.
+probe('prefs cookie cannot be replayed into the session slot', () => {
+  const prefs = createPrefsCookie(SECRET, { season: '2026' }).split(';')[0].split('=')[1];
+  assert.equal(readSession(SECRET, `b1mu_session=${prefs}`), null);
+});
+
+// 3. The unfiltered player universe must be refused.
+probe('unfiltered player universe request is refused', () => {
+  assert.equal(resolveSleeperTarget('/players/nfl', new URLSearchParams()).ok, false);
+});
+
+// 4. Path traversal through the proxy must be refused.
+probe('path traversal is refused by the allowlist', () => {
+  assert.equal(resolveSleeperTarget('/league/1/../../admin').ok, false);
+});
+
+// 5. A win probability must never appear from observed score state alone.
+probe('win probability is never fabricated from observed scores', () => {
+  const projection = projectLeagueIntelligence(buildLeagueIntelligenceContext({
+    sleeperUserId: 'u1',
+    rosters: [{ roster_id: 1, owner_id: 'u1', players: ['a'], starters: ['a'], settings: {} },
+              { roster_id: 2, owner_id: 'u2', players: ['b'], starters: ['b'], settings: {} }],
+    matchups: [{ roster_id: 1, matchup_id: 1, points: 120 }, { roster_id: 2, matchup_id: 1, points: 60 }],
+  }));
+  assert.equal(projection.matchup.winProbability, null);
+  assert.equal(projection.edge.recommendation, null);
+});
+
+// 6. The draft engine's semantic hash must change when content changes.
+probe('semantic hash responds to a changed board', () => {
+  const draft = {
+    draft_id: 'd1', league_id: 'L1', season: '2026', type: 'snake', status: 'drafting',
+    settings: { teams: 2, rounds: 2, slots_rb: 1 }, draft_order: { u1: 1 }, slot_to_roster_id: { 1: 1, 2: 2 },
+  };
+  const playerMap = { 1: { player_id: '1', full_name: 'X', position: 'RB', search_rank: 1, status: 'active' } };
+  const empty = createDraftState({ draft, picks: [], playerMap, sleeperUserId: 'u1', previousState: null });
+  const withPick = createDraftState({
+    draft,
+    picks: [{ draft_id: 'd1', pick_no: 1, round: 1, draft_slot: 1, roster_id: 1, player_id: '1', metadata: { position: 'RB' } }],
+    playerMap, sleeperUserId: 'u1', previousState: null,
+  });
+  assert.notEqual(empty.semanticHash, withPick.semanticHash);
+});
+
+// 7. The synchronous SHA-256 must not be a stub.
+probe('sha256 produces the FIPS known-answer digest', () => {
+  assert.equal(sha256Hex('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  assert.notEqual(sha256Hex('abc'), sha256Hex('abd'));
+});
+
+// 8. Malformed provider data must drop fields, not invent them.
+probe('malformed roster payloads are dropped rather than defaulted', () => {
+  const context = buildLeagueIntelligenceContext({ sleeperUserId: 'u1', rosters: [{ owner_id: 'u1' }, null, 'x'] });
+  assert.equal(context.rosterSnapshots.length, 0);
+});
+
+// 9. Oversized preference fields must be refused, not truncated into a
+//    different (possibly real) Sleeper account.
+probe('oversized preference identifiers are refused, not truncated', () => {
+  assert.throws(() => createPrefsCookie(SECRET, { sleeperUsername: 'x'.repeat(200) }), /too large/);
+  assert.equal(readPrefs(SECRET, `b1mu_prefs=${'x'.repeat(4000)}`), null);
+});
+
+const undetected = probes.filter((entry) => !entry.detected);
+for (const entry of probes) {
+  console.log(`${entry.detected ? 'DETECTED' : 'UNDETECTED'}  ${entry.name}${entry.reason ? ` — ${entry.reason}` : ''}`);
+}
+
+if (undetected.length) {
+  console.error(`\nMutation check FAILED: ${undetected.length}/${probes.length} invariants were not enforced`);
+  process.exit(1);
+}
+console.log(`\nMutation check PASS: ${probes.length}/${probes.length} invariants enforced`);

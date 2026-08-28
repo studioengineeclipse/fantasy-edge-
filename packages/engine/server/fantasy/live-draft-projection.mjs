@@ -1,0 +1,46 @@
+const DEEP_TRIGGERS = new Set([
+  'NEW_PICK',
+  'TOP_CANDIDATE_REMOVED',
+  'USER_ON_CLOCK',
+  'USER_WITHIN_3_PICKS',
+  'POSITION_RUN',
+  'CANDIDATE_ORDER_CHANGED',
+  'TIER_BREAK_CROSSED',
+  'ROSTER_NEED_STATE_CHANGED',
+  'EVIDENCE_STATUS_CHANGED',
+  'CONFLICT_REQUIRES_REOPEN',
+]);
+
+export function selectPrimaryDraft(drafts = []) {
+  const valid = drafts.filter((draft) => draft && draft.draft_id);
+  const active = valid.filter((draft) => draft.status === 'drafting').sort((a, b) => Number(b.start_time ?? 0) - Number(a.start_time ?? 0));
+  if (active.length) return active[0];
+  const upcoming = valid.filter((draft) => draft.status === 'pre_draft').sort((a, b) => Number(a.start_time ?? Number.MAX_SAFE_INTEGER) - Number(b.start_time ?? Number.MAX_SAFE_INTEGER));
+  if (upcoming.length) return upcoming[0];
+  return valid.sort((a, b) => Number(b.start_time ?? 0) - Number(a.start_time ?? 0))[0] ?? null;
+}
+
+export function shouldRunDeepDraftAnalysis(materiality = []) {
+  return materiality.some((trigger) => DEEP_TRIGGERS.has(trigger));
+}
+
+export function projectLiveFeed(state) {
+  const picks = Array.isArray(state?.picks) ? state.picks : [];
+  return [...picks].reverse().slice(0, 40).map((pick) => ({
+    id: `pick-${pick.pickNo}-${pick.playerId}`,
+    pickNo: pick.pickNo,
+    classification: 'SLEEPER_OBSERVATION',
+    text: `Pick ${pick.pickNo}: ${pick.playerName}${pick.position ? ` · ${pick.position}` : ''}${pick.team ? ` ${pick.team}` : ''}`,
+    rosterId: pick.rosterId ?? null,
+    playerId: pick.playerId,
+  }));
+}
+
+export function selectOmegaForState(messages = [], stateVersion) {
+  if (stateVersion == null) return null;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const entry = messages[index];
+    if (Number(entry?.stateVersion) === Number(stateVersion)) return entry?.message ?? null;
+  }
+  return null;
+}

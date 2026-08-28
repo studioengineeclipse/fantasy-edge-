@@ -1,0 +1,44 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowJs": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": [
+      "vite/client",
+      "node"
+    ],
+    "baseUrl": ".",
+    "paths": {
+      "@/lib/live-draft-view-model.mjs": [
+        "../packages/engine/client/src/lib/live-draft-view-model.d.mts"
+      ],
+      "@/lib/live-draft-stream-state.mjs": [
+        "../packages/engine/client/src/lib/live-draft-stream-state.d.mts"
+      ],
+      "@/lib/sse-parser.mjs": [
+        "../packages/engine/client/src/lib/sse-parser.d.mts"
+      ],
+      "@/*": [
+        "src/*"
+      ]
+    }
+  },
+  "include": [
+    "src",
+    "vite.config.ts"
+  ]
+}

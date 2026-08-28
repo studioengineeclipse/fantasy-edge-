@@ -1,0 +1,55 @@
+{
+  "service": "b1mu-fantasy-edge",
+  "generatedAt": "2026-08-28T18:57:15.713Z",
+  "commit": null,
+  "executed": [
+    {
+      "gate": "typecheck",
+      "status": "PASS"
+    },
+    {
+      "gate": "build",
+      "status": "PASS"
+    },
+    {
+      "gate": "tests",
+      "status": "PASS"
+    },
+    {
+      "gate": "bundle-check",
+      "status": "PASS"
+    },
+    {
+      "gate": "secret-scan",
+      "status": "PASS"
+    },
+    {
+      "gate": "mutation-check",
+      "status": "PASS"
+    }
+  ],
+  "notExecuted": [
+    {
+      "gate": "live-sleeper-connectivity",
+      "status": "INDETERMINATE",
+      "reason": "The build network refuses api.sleeper.app (agent proxy returns 403 to CONNECT). All Sleeper behavior is tested through injected fetch doubles, as the capsule's own tests are. No live payload is fabricated. Resolves only from the deployed function."
+    },
+    {
+      "gate": "real-browser-fidelity",
+      "status": "INDETERMINATE",
+      "reason": "No browser executor is available here. The eight NAV surfaces are verified structurally (typecheck, build, component contract), not by rendering."
+    },
+    {
+      "gate": "ios-pwa-backgrounding",
+      "status": "INDETERMINATE",
+      "reason": "Suspend/resume behavior is covered by observer unit tests, not by a real device."
+    },
+    {
+      "gate": "openai-transport-contract",
+      "status": "INDETERMINATE",
+      "reason": "No OPENAI_API_KEY is configured. The deterministic path is proven; the model transport is exercised only against a stub until a key exists."
+    }
+  ],
+  "verdict": "LOCAL_GATES_PASS",
+  "note": "Local gates passing does not mean the deployment works. Deployment is proven separately at Gate A (reachable), Gate B (authenticated + live Sleeper) and Gate C (model layers)."
+}

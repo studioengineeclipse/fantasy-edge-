@@ -1,1 +1,69 @@
-# fantasy-edge-
+# B1μ Fantasy Edge Ω
+
+A private Sleeper fantasy-football intelligence workspace, reconstructed from the
+`B1MU_FANTASY_EDGE_TOTAL_CLONE_CAPSULE_20260827` recovery capsule and rebuilt to actually deploy.
+
+Its governing rule, inherited from the capsule's B1μ-DQAS ΩΣ13 doctrine: **an assumption is never
+silently promoted to a fact.** Nothing here fabricates a projection, a player value, an ADP, an
+injury or a win probability. Evidence is labeled, missing evidence is named, and unproven things are
+marked indeterminate rather than passed.
+
+## What it does
+
+Eight surfaces over live Sleeper state — Ω Home, Edge, Matchup, Players, **Draft**, Waivers, Trades,
+Ask Ω — with a deterministic Live Draft Ω engine that runs in the browser, and an Ask Ω layer that
+degrades to observed-evidence-only when no model key is configured.
+
+## Layout
+
+```
+packages/contracts   hand-written schema validators, zero dependencies
+packages/sleeper     read-only Sleeper client
+packages/state       SHA-256 checksummed snapshot + delta league state engine
+packages/hash        synchronous SHA-256, proven equivalent to node:crypto
+packages/engine      recovered deterministic draft + intelligence engine
+api/                 serverless functions: health, auth, tRPC router, Sleeper proxy
+web/                 Vite + React client
+scripts/             typecheck, bundle check, secret scan, mutation probes, validator
+capsule/             provenance from the source capsule
+docs/proof/          verification receipt
+```
+
+## Verify
+
+```bash
+npm install
+npm run validate      # typecheck -> build -> tests -> bundle check -> secret scan -> mutation probes
+```
+
+Writes `docs/proof/DEPLOY_RECEIPT.json`. Read `docs/proof/DEPLOY_RECEIPT.md` for what is proven and
+what is explicitly not.
+
+## Configure
+
+The app fails closed. Without credentials it renders SETUP REQUIRED and refuses every authenticated
+route — missing secrets never mean "allow".
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `B1MU_ACCESS_TOKEN` | yes | Recovery token for sign-in (≥ 20 chars) |
+| `B1MU_SESSION_SECRET` | yes | HMAC key for session and prefs cookies (≥ 32 chars) |
+| `OPENAI_API_KEY` | no | Enables the Ask Ω model layers; deterministic-only without it |
+
+Set these in the hosting project, then **redeploy** — environment changes apply only to new
+deployments.
+
+## Known v1 trade-offs
+
+- **No database.** Preferences live in a signed cookie; sync receipts and Ω history live in
+  device-local IndexedDB. All are **per-device, not cross-device durable.**
+- **Live Draft Ω uses browser polling, not the recovered server SSE runtime,** which requires an
+  always-on process. Those modules are kept and still tested as the always-on migration target.
+
+Both are explained in full in `docs/proof/DEPLOY_RECEIPT.md`.
+
+## Sleeper boundary
+
+Sleeper is read-only and server-proxied. This workspace never writes to Sleeper, never asks for a
+Sleeper password, and never calls Sleeper from the browser directly. Drafting and roster moves
+happen in Sleeper itself.

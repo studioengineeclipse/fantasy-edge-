@@ -1,0 +1,42 @@
+// Runtime configuration and the fail-closed setup boundary.
+//
+// The capsule's local runtime threw on startup when B1MU_ACCESS_TOKEN or
+// B1MU_SESSION_SECRET were missing. A serverless function that throws on boot
+// just returns an opaque 500, which tells the operator nothing. Instead this
+// reports a structured SETUP_REQUIRED state that the UI can render, while
+// still refusing every authenticated route. Missing secrets must never mean
+// "allow" — the project's own doctrine is authority-defaults-to-deny.
+
+const MIN_TOKEN_LENGTH = 20;
+const MIN_SECRET_LENGTH = 32;
+
+export function readConfig(env = process.env) {
+  const accessToken = typeof env.B1MU_ACCESS_TOKEN === 'string' ? env.B1MU_ACCESS_TOKEN : '';
+  const sessionSecret = typeof env.B1MU_SESSION_SECRET === 'string' ? env.B1MU_SESSION_SECRET : '';
+
+  const missing = [];
+  if (accessToken.length < MIN_TOKEN_LENGTH) missing.push('B1MU_ACCESS_TOKEN');
+  if (sessionSecret.length < MIN_SECRET_LENGTH) missing.push('B1MU_SESSION_SECRET');
+
+  return {
+    accessToken,
+    sessionSecret,
+    openaiApiKey: typeof env.OPENAI_API_KEY === 'string' ? env.OPENAI_API_KEY : '',
+    // Secure cookies everywhere except an explicit local HTTP run.
+    secureCookies: env.B1MU_INSECURE_COOKIES !== '1',
+    setupRequired: missing.length > 0,
+    missing,
+  };
+}
+
+/** Shape returned to the client so it can render an actionable setup screen. */
+export function setupRequiredPayload(config) {
+  return {
+    setupRequired: true,
+    missing: config.missing,
+    message:
+      'This deployment has no operator credentials configured. Set the listed environment '
+      + 'variables in the Vercel project, then redeploy — Vercel applies environment changes '
+      + 'only to new deployments.',
+  };
+}
