@@ -55,8 +55,11 @@ deployments.
 
 ## Known v1 trade-offs
 
-- **No database.** Preferences live in a signed cookie; sync receipts and Ω history live in
-  device-local IndexedDB. All are **per-device, not cross-device durable.**
+- **No database.** Preferences live in a signed cookie. The dashboard projection, sync receipts,
+  League Ω answers and the draft queue live in device-local IndexedDB, keyed by
+  `{immutable Sleeper user id}/{league}` with bounded retention. All are **per-device, not
+  cross-device durable**, and a browser that refuses to store them says so
+  (`DEVICE_CACHE_UNAVAILABLE`) rather than letting the app imply it persisted anything.
 - **Live Draft Ω uses browser polling, not the recovered server SSE runtime,** which requires an
   always-on process. Those modules are kept and still tested as the always-on migration target.
 

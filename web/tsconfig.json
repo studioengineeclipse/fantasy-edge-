@@ -37,6 +37,12 @@
       ],
       "@/lib/analysis-lease.mjs": [
         "src/lib/analysis-lease.d.mts"
+      ],
+      "@/lib/device-store.mjs": [
+        "src/lib/device-store.d.mts"
+      ],
+      "@/lib/workspace-identity.mjs": [
+        "src/lib/workspace-identity.d.mts"
       ]
     }
   },

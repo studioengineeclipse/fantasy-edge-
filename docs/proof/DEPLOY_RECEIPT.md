@@ -107,7 +107,10 @@ database, so:
 
 - **Preferences** (Sleeper username, resolved `user_id`, season, league) live in a signed
   `b1mu_prefs` cookie.
-- **Sync receipts and Ω history** live in device-local IndexedDB.
+- **The dashboard projection, sync receipts, League Ω answers, per-draft Ω answers and the draft
+  queue** live in device-local IndexedDB under `private:{sleeperUserId}/{leagueId}/…`, with bounded
+  retention. They are written and restored on load; a refused write surfaces as
+  `DEVICE_CACHE_UNAVAILABLE` in the UI instead of being swallowed.
 
 All three are **per-device, not cross-device durable.** Signing in on a second device starts with an
 unconfigured workspace. The UI states this rather than implying a server remembered it. If
@@ -158,8 +161,13 @@ Two consequences were handled rather than absorbed silently:
   401, and the 200 never cached.
 - The service worker **never** caches any `/api/` path, and is version-stamped per build so a new
   deployment replaces the old shell instead of stranding clients on it.
-- Logout clears the session cookie, the prefs cookie, and private IndexedDB state. The public player
-  cache survives deliberately — it is not operator-specific.
+- Logout clears the session cookie, the prefs cookie, and **every** private IndexedDB record for the
+  workspace — dashboard, sync receipts, Ω answers and the draft queue included. The clear reports its
+  own outcome; if the browser refuses, the operator is told rather than being left to assume the
+  device is clean. The public player cache survives deliberately — it is not operator-specific.
+- Private records are read only after the workspace identity is resolved from `auth.me` **and**
+  preferences, and a cached projection carries the workspace that produced it, so a league or account
+  switch cannot briefly render the previous workspace.
 
 ---
 

@@ -5,7 +5,7 @@
 // payload cap. Player positions are cached per the recovered 24-hour policy so
 // a draft session does not refetch megabytes on every poll.
 
-import { readPlayerCache, writePlayerCache } from "./device-cache";
+import { deviceStore } from "./device";
 
 const POSITIONS = ["QB", "RB", "WR", "TE"] as const;
 
@@ -41,10 +41,11 @@ export const fetchDraftTradedPicks = (draftId: string) => proxyGet<any[]>(`/draf
  */
 export async function fetchPlayerUniverse(): Promise<Record<string, unknown>> {
   const maps = await Promise.all(POSITIONS.map(async (position) => {
-    const cached = await readPlayerCache(position);
+    const cached = await deviceStore.readPlayerCache(position);
     if (cached) return cached;
     const fresh = await proxyGet<Record<string, unknown>>("/players/nfl", `?position=${position}&active=true`);
-    await writePlayerCache(position, fresh);
+    // A refused write costs a refetch next time; it never fails the read.
+    await deviceStore.writePlayerCache(position, fresh);
     return fresh;
   }));
   return Object.assign({}, ...maps);

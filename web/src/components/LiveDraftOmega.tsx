@@ -75,13 +75,28 @@ function OmegaPanel({ omega, omegaRunStatus, state, question, setQuestion, onAsk
   </div>;
 }
 
-export function LiveDraftOmega({ data, state, sourceHealth, transport, omega, omegaRunStatus, onAsk, asking, inDoubt = false, recovery = null }: { data: any; state: any; sourceHealth: any; transport: string; omega: any; omegaRunStatus: string; onAsk: (question: string) => void; asking: boolean; inDoubt?: boolean; recovery?: any }) {
+export function LiveDraftOmega({ data, state, sourceHealth, transport, omega, omegaRunStatus, onAsk, asking, inDoubt = false, recovery = null, queueStore = null }: { data: any; state: any; sourceHealth: any; transport: string; omega: any; omegaRunStatus: string; onAsk: (question: string) => void; asking: boolean; inDoubt?: boolean; recovery?: any; queueStore?: { read: (draftId: string) => Promise<string[]>; write: (draftId: string, ids: string[]) => void } | null }) {
   const [tab, setTab] = useState<TabName>("Board");
   const [queue, setQueue] = useState<string[]>([]);
   const [question, setQuestion] = useState("");
   const draftId = state?.draftId ?? data?.primaryDraft?.draftId;
-  useEffect(() => { if (!draftId) return; try { setQueue(JSON.parse(localStorage.getItem(`b1mu.draft.queue.${draftId}.v1`) ?? "[]")); } catch { setQueue([]); } }, [draftId]);
-  const toggleQueue = (playerId: string) => setQueue((current) => { const next = current.includes(playerId) ? current.filter((id) => id !== playerId) : [...current, playerId]; if (draftId) try { localStorage.setItem(`b1mu.draft.queue.${draftId}.v1`, JSON.stringify(next)); } catch {} return next; });
+
+  // The queue is PRIVATE state — a shortlist of the players this operator is
+  // targeting. It used to live in localStorage outside the private cache, so it
+  // survived logout on a shared device. It now goes through the workspace-scoped
+  // private store, which logout clears.
+  useEffect(() => {
+    if (!draftId || !queueStore) { setQueue([]); return; }
+    void queueStore.read(draftId).then(setQueue).catch(() => setQueue([]));
+  }, [draftId, queueStore]);
+
+  const toggleQueue = (playerId: string) => setQueue((current) => {
+    const next = current.includes(playerId)
+      ? current.filter((id) => id !== playerId)
+      : [...current, playerId];
+    if (draftId && queueStore) void queueStore.write(draftId, next);
+    return next;
+  });
 
   if (!state) return <div className="space-y-3"><div className="flex items-center gap-2"><ListOrdered className="h-5 w-5 text-cyan-300" /><h2 className="text-xl font-bold">Draft</h2></div><CapabilityNotice>{sourceHealth?.message ?? "No Sleeper draft is currently available for the selected league."}</CapabilityNotice></div>;
 

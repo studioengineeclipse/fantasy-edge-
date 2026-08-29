@@ -3,7 +3,7 @@
 // our signed session cookie instead of an OAuth portal.
 import { useCallback, useMemo } from "react";
 import { trpc } from "@/lib/trpc";
-import { clearPrivateCaches } from "@/lib/device-cache";
+import { deviceStore } from "@/lib/device";
 
 export function useAuth() {
   const utils = trpc.useUtils();
@@ -14,11 +14,14 @@ export function useAuth() {
     try {
       await logoutMutation.mutateAsync();
     } finally {
-      // Private league state cached on this device must not outlive the
-      // session that was allowed to see it.
-      await clearPrivateCaches();
+      // Private league state cached on this device must not outlive the session
+      // that was allowed to see it. The clear reports its own outcome: if the
+      // browser refused, the caller says so rather than the app implying the
+      // device is clean when it is not.
+      const cleared = await deviceStore.clearAllPrivate();
       utils.auth.me.setData(undefined, null);
       await utils.invalidate();
+      return cleared;
     }
   }, [logoutMutation, utils]);
 

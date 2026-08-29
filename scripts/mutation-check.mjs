@@ -15,8 +15,11 @@ import { createPrefsCookie, readPrefs, readSession, createSessionCookie } from '
 import { sha256Hex } from '../packages/hash/src/sha256.mjs';
 import { evidenceFingerprint as engineFingerprint, observeSource, REQUIREMENT, rollupEvidence } from '../packages/engine/server/fantasy/source-evidence.mjs';
 import { AI_EGRESS_POLICY, egressPolicyHash, minimizeLeagueEnvelope, resolveEgressAuthority } from '../api/_lib/egress.mjs';
+import { DEVICE_CACHE_UNAVAILABLE, createMemoryDeviceStore, migrateDeviceDatabase } from '../web/src/lib/device-store.mjs';
+import { admitsCachedProjection, resolveWorkspaceIdentity } from '../web/src/lib/workspace-identity.mjs';
 
 const SECRET = 'a-session-secret-that-is-long-enough-for-hmac';
+const WS = { sleeperUserId: 'u-1', leagueId: 'L1' };
 const probes = [];
 
 async function probe(name, fn) {
@@ -165,6 +168,61 @@ await probe('the league egress envelope omits private identifiers', () => {
   const serialized = JSON.stringify(envelope);
   assert.ok(!serialized.includes('SECRET_PLAYER'));
   assert.ok(!serialized.includes('SECRET_TXN'));
+});
+
+// 17. A session is not an identity. Loading private state on `auth.me` alone,
+//     before preferences say which Sleeper account and league this is, is what
+//     let the previous workspace's dashboard appear on screen.
+await probe('a private cache cannot load before workspace identity is known', () => {
+  const pending = resolveWorkspaceIdentity({ user: { id: 'op' }, prefs: undefined, prefsLoading: true });
+  assert.equal(pending.status, 'PENDING');
+  assert.equal(admitsCachedProjection(pending, { workspace: WS }), false);
+});
+
+// 18. A capsule held in memory across a workspace change must be suppressed.
+await probe('a workspace change cannot render the previous workspace cache', () => {
+  const identity = resolveWorkspaceIdentity({
+    user: { id: 'op' }, prefs: { sleeperUserId: 'u-1', leagueId: 'L2' }, prefsLoading: false,
+  });
+  assert.equal(admitsCachedProjection(identity, { workspace: WS }), false, 'League L1 must not render under L2');
+  assert.equal(admitsCachedProjection(identity, { workspace: { sleeperUserId: 'u-1', leagueId: 'L2' } }), true);
+});
+
+// 19. The draft queue is a shortlist of targeted players. It lived in
+//     localStorage, outside every clear path, and survived logout.
+await probe('logout removes the private draft queue', async () => {
+  const store = createMemoryDeviceStore();
+  await store.writeQueue(WS, 'd1', ['4034', '6794']);
+  assert.deepEqual(await store.readQueue(WS, 'd1'), ['4034', '6794']);
+  await store.clearAllPrivate();
+  assert.deepEqual(await store.readQueue(WS, 'd1'), []);
+});
+
+// 20. A refused write must never be reported as persisted.
+await probe('a refused device write is reported, not silently treated as persisted', async () => {
+  const broken = createMemoryDeviceStore({
+    backend: {
+      read: async () => { throw new Error('unavailable'); },
+      write: async () => { throw new Error('unavailable'); },
+      clear: async () => { throw new Error('unavailable'); },
+    },
+  });
+  const written = await broken.writeProjection(WS, { league: 'A' });
+  assert.equal(written.ok, false);
+  assert.equal(written.reason, DEVICE_CACHE_UNAVAILABLE);
+});
+
+// 21. The superseded v1 `private_state` store must be deleted on upgrade, or
+//     private records outlive every clear path the app still knows about.
+await probe('the legacy private object store is deleted rather than orphaned', () => {
+  const present = new Set(['private_state', 'public_players']);
+  const deleted = [];
+  migrateDeviceDatabase({
+    objectStoreNames: { contains: (name) => present.has(name) },
+    deleteObjectStore: (name) => { deleted.push(name); present.delete(name); },
+    createObjectStore: (name) => present.add(name),
+  }, 'device_records');
+  assert.ok(deleted.includes('private_state'), 'an orphaned private store is a leak');
 });
 
 const undetected = probes.filter((entry) => !entry.detected);
