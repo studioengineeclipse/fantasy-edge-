@@ -32,12 +32,15 @@ ok = gate('tests', 'node', [
   ...['live-draft-core', 'live-draft-projection', 'live-draft-runtime', 'live-draft-coordinator',
       'live-draft-client-state', 'live-draft-view-model', 'sse-parser', 'sleeper-draft-client',
       'player-cache-policy', 'latest-analysis-controller', 'draft-intelligence',
-      'league-intelligence-core', 'player-view', 'sleeper-normalize']
+      'league-intelligence-core', 'player-view', 'sleeper-normalize', 'source-evidence']
     .map((name) => `packages/engine/test/${name}.test.mjs`),
   'api/_lib/security.test.mjs',
   'api/_lib/ask-omega.test.mjs',
   'api/_lib/router.test.mjs',
-  'web/src/lib/draft-observer.test.mjs',
+  'web/src/lib/draft-integrity.test.mjs',
+  'web/src/shared/sync-status.test.mjs',
+  'api/_lib/draft-authority.test.mjs',
+  'api/_lib/sleeper-adapter.test.mjs',
 ]) && ok;
 ok = gate('bundle-check', 'node', ['scripts/check-bundle.mjs']) && ok;
 ok = gate('secret-scan', 'node', ['scripts/secret-scan.mjs']) && ok;

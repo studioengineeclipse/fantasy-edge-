@@ -2,32 +2,45 @@
 //
 // Replaces the recovered useLiveDraftStream, which consumed a server SSE feed
 // from an always-on runtime. Here the deterministic engine runs locally against
-// the authenticated Sleeper proxy, and three behaviors are load-bearing:
+// the authenticated Sleeper proxy.
 //
-//   * The poll timer is rescheduled from pollIntervalForDraft() after every
-//     observation, so cadence tracks the draft phase rather than a fixed rate.
-//   * Returning to a backgrounded tab triggers resume(), not another tick: a
-//     suspended timer proves nothing about what happened while it slept.
-//   * Autonomous Ω analysis fires on material transitions under a single-flight
-//     guard, preserving the recovered onMaterialChange behavior. Answers are
-//     fenced on semantic identity, so an answer about a superseded board is
-//     discarded rather than shown.
+// The bug this file previously contained is worth naming, because the unit
+// tests did not catch it: the observer threw correctly on a pick-sequence
+// conflict, and then THIS hook caught the throw, treated it as a transport
+// hiccup, called resume(), adopted the replacement board wholesale and set
+// sourceHealth LIVE. The integrity guarantee was inverted at the integration
+// seam while every observer test still passed.
+//
+// Now an integrity conflict is routed to IN_DOUBT and resolved only by
+// confirmReplacement()'s two independent readings. Transport failures keep
+// their own, separate path.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { createDraftObserver, identityKey, identityMatches } from "./draft-observer.mjs";
-import { fetchDraft, fetchDraftPicks, fetchPlayerUniverse } from "./sleeper-client";
+import {
+  DRAFT_HEALTH,
+  DraftIntegrityConflictError,
+  analysisIdentity,
+  createDraftObserver,
+  identityMatches,
+} from "./draft-observer.mjs";
+import { fetchDraft, fetchDraftPicks, fetchDraftTradedPicks, fetchPlayerUniverse } from "./sleeper-client";
 
-type SourceHealth = { status: "LIVE" | "DEGRADED" | "IDLE"; message?: string };
+type SourceHealth = {
+  status: "LIVE" | "DEGRADED" | "IN_DOUBT" | "RECOVERING" | "IDLE";
+  message?: string;
+};
 
 export function useLiveDraft({
   draftId,
   sleeperUserId,
+  leagueId,
   enabled,
   askDraftOmega,
 }: {
   draftId: string | null;
   sleeperUserId: string | null;
+  leagueId: string | null;
   enabled: boolean;
   askDraftOmega: (input: { draftId: string; question: string }) => Promise<any>;
 }) {
@@ -35,31 +48,50 @@ export function useLiveDraft({
   const [omega, setOmega] = useState<any>(null);
   const [omegaRunStatus, setOmegaRunStatus] = useState<string>("IDLE");
   const [sourceHealth, setSourceHealth] = useState<SourceHealth>({ status: "IDLE" });
+  const [recovery, setRecovery] = useState<any>(null);
 
   const observerRef = useRef<any>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const omegaInFlight = useRef(false);
   const stoppedRef = useRef(false);
 
-  // Autonomous analysis, single-flighted. A draft can move faster than a model
-  // round-trip, so a second request is never queued behind the first; the next
-  // material transition will ask again with fresher state.
-  const runOmega = useCallback(async (observed: any) => {
+  // The last analysis that reached a terminal result. Autonomous analysis is
+  // fenced on this, not on "did we last try" — otherwise a completed call
+  // immediately re-arms the next poll and an unchanged board churns forever.
+  const lastTerminalAnalysis = useRef<string | null>(null);
+
+  const publish = (observer: any, health?: SourceHealth) => {
+    setState(observer.state);
+    setSourceHealth(health ?? { status: observer.health });
+  };
+
+  const runOmega = useCallback(async (observation: any, observer: any) => {
     if (omegaInFlight.current || !draftId) return;
+    // No reasoning over a board we cannot stand behind.
+    if (!observer.admitsAnalysis()) return;
+
+    const subject = analysisIdentity(observation);
+    if (!subject || subject === lastTerminalAnalysis.current) return;
+
     omegaInFlight.current = true;
     setOmegaRunStatus("RECALCULATING");
     try {
       const result = await askDraftOmega({ draftId, question: "Autonomous material-change analysis" });
-      const current = observerRef.current?.identity;
-      // Fence on content identity, not on this tab's version counter.
-      if (identityMatches(result?.identity, observed.identity) && identityMatches(current, observed.identity)) {
+      // Fence on content+evidence identity, not on this tab's version counter.
+      if (identityMatches(result?.identity, observation.identity)
+        && identityMatches(observerRef.current?.identity, observation.identity)) {
         setOmega(result);
         setOmegaRunStatus(result?.status === "AI_UNAVAILABLE" ? "ERROR" : "READY");
       } else {
         setOmegaRunStatus("SUPERSEDED");
       }
+      // Terminal either way: this subject has been analysed, so it must not be
+      // re-analysed on the next poll simply because we are still on the clock.
+      lastTerminalAnalysis.current = subject;
     } catch {
       setOmegaRunStatus("ERROR");
+      // Deliberately NOT marked terminal — a transient failure may be retried,
+      // but only on a later tick, never in a tight loop.
     } finally {
       omegaInFlight.current = false;
     }
@@ -69,31 +101,59 @@ export function useLiveDraft({
     if (stoppedRef.current) return;
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => void tick(observer), observer.interval());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const tick = useCallback(async (observer: any) => {
     if (stoppedRef.current) return;
     try {
       const observed = await observer.observe();
-      setState(observed.state);
-      setSourceHealth({ status: "LIVE" });
-      if (observed.wantsOmega) void runOmega(observed);
+      publish(observer);
+      // Autonomous analysis only on a genuinely new subject.
+      if (observed.verified && observed.changed && observed.wantsOmega) {
+        void runOmega(observed, observer);
+      }
     } catch (error) {
-      // A reconcile failure means our local continuity is wrong, not that the
-      // draft is broken — rebuild from the provider rather than giving up.
-      const message = error instanceof Error ? error.message : "Draft observation failed";
-      observer.fail(message);
-      setSourceHealth({ status: "DEGRADED", message });
-      try {
-        const rebuilt = await observer.resume(draftId ?? undefined);
-        setState(rebuilt.state);
-        setSourceHealth({ status: "LIVE" });
-      } catch {
-        /* keep last good state; the next tick retries */
+      if (error instanceof DraftIntegrityConflictError) {
+        // A data-integrity violation, NOT a network problem. The observer is
+        // already holding the last verified board; surface the doubt and try to
+        // resolve it with two independent readings. Never adopt the disputed
+        // read and never report LIVE here.
+        setSourceHealth({
+          status: "IN_DOUBT",
+          message: "Sleeper returned a conflicting pick history. Holding the last verified board while confirming.",
+        });
+        setOmega(null);
+        setOmegaRunStatus("IDLE");
+        try {
+          const outcome = await observer.confirmReplacement();
+          if (outcome.recovery === "CONFIRMED_PROVIDER_CORRECTION") {
+            setRecovery(outcome.event);
+            publish(observer, {
+              status: "LIVE",
+              message: "A provider correction was confirmed by two independent readings.",
+            });
+            // The corrected board is a different subject; allow re-analysis.
+            lastTerminalAnalysis.current = null;
+          } else if (outcome.recovery === "REAFFIRMED") {
+            publish(observer, { status: "LIVE" });
+          } else {
+            publish(observer, {
+              status: "IN_DOUBT",
+              message: "Confirmation readings disagreed. The board stays unverified until Sleeper settles.",
+            });
+          }
+        } catch {
+          publish(observer, { status: "IN_DOUBT", message: "Could not confirm the disputed board." });
+        }
+      } else {
+        const message = error instanceof Error ? error.message : "Draft observation failed";
+        observer.fail(message);
+        publish(observer, { status: "DEGRADED", message });
       }
     }
     schedule(observer);
-  }, [draftId, runOmega, schedule]);
+  }, [runOmega, schedule]);
 
   useEffect(() => {
     if (!enabled || !draftId || !sleeperUserId) return undefined;
@@ -102,38 +162,45 @@ export function useLiveDraft({
     const observer = createDraftObserver({
       fetchDraft,
       fetchPicks: fetchDraftPicks,
+      fetchTradedPicks: fetchDraftTradedPicks,
       fetchPlayers: fetchPlayerUniverse,
       sleeperUserId,
+      workspace: { userId: sleeperUserId, leagueId },
     });
     observer.setDraftId(draftId);
     observerRef.current = observer;
+    lastTerminalAnalysis.current = null;
 
     void (async () => {
       try {
         const first = await observer.resume(draftId);
-        setState(first.state);
-        setSourceHealth({ status: "LIVE" });
-        if (first.wantsOmega) void runOmega(first);
+        publish(observer);
+        if (first.verified && first.wantsOmega) void runOmega(first, observer);
       } catch (error) {
-        setSourceHealth({
-          status: "DEGRADED",
-          message: error instanceof Error ? error.message : "Could not reach the draft",
-        });
+        if (error instanceof DraftIntegrityConflictError) {
+          publish(observer, { status: "IN_DOUBT", message: "Conflicting pick history on load." });
+        } else {
+          setSourceHealth({
+            status: "DEGRADED",
+            message: error instanceof Error ? error.message : "Could not reach the draft",
+          });
+        }
       }
       schedule(observer);
     })();
 
-    // Waking from suspend: rebuild rather than resuming a timer we cannot
-    // prove kept running.
+    // Waking from suspend: rebuild rather than resuming a timer we cannot prove
+    // kept running. resume() reconciles, so a conflict still routes to IN_DOUBT.
     const onVisible = () => {
       if (document.visibilityState !== "visible" || stoppedRef.current) return;
       void (async () => {
         try {
-          const rebuilt = await observer.resume(draftId);
-          setState(rebuilt.state);
-          setSourceHealth({ status: "LIVE" });
-        } catch {
-          /* next tick retries */
+          await observer.resume(draftId);
+          publish(observer);
+        } catch (error) {
+          if (error instanceof DraftIntegrityConflictError) {
+            publish(observer, { status: "IN_DOUBT", message: "Conflicting pick history after resume." });
+          }
         }
         schedule(observer);
       })();
@@ -147,26 +214,34 @@ export function useLiveDraft({
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onVisible);
     };
-  }, [draftId, enabled, runOmega, schedule, sleeperUserId, tick]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftId, enabled, sleeperUserId, leagueId]);
 
+  /**
+   * Manual Ask Ω. Repeats for the same subject are allowed — no deduplication —
+   * but the response is still identity-fenced: "unfenced" means the operator may
+   * ask again, not that a stale answer may be displayed for a board that moved.
+   */
   const ask = useCallback(async (question: string) => {
-    if (!draftId) return;
-    const observed = { identity: observerRef.current?.identity };
+    const observer = observerRef.current;
+    if (!draftId || !observer) return;
+    if (!observer.admitsAnalysis()) {
+      setOmegaRunStatus("INDETERMINATE");
+      return;
+    }
+    const at = observer.identity;
     setOmegaRunStatus("RECALCULATING");
     try {
       const result = await askDraftOmega({ draftId, question });
-      if (identityMatches(result?.identity, observerRef.current?.identity)) {
+      if (identityMatches(result?.identity, at) && identityMatches(observerRef.current?.identity, at)) {
         setOmega(result);
         setOmegaRunStatus(result?.status === "AI_UNAVAILABLE" ? "ERROR" : "READY");
       } else {
-        // The board moved while the model was thinking. Showing the answer
-        // anyway would attribute it to a state it never saw.
         setOmegaRunStatus("SUPERSEDED");
       }
     } catch {
       setOmegaRunStatus("ERROR");
     }
-    void observed;
   }, [askDraftOmega, draftId]);
 
   return {
@@ -174,8 +249,9 @@ export function useLiveDraft({
     omega,
     omegaRunStatus,
     sourceHealth,
+    recovery,
+    inDoubt: sourceHealth.status === DRAFT_HEALTH.IN_DOUBT || sourceHealth.status === DRAFT_HEALTH.RECOVERING,
     transport: "CLIENT_POLLING",
-    identityKey: identityKey(observerRef.current?.identity ?? null),
     ask,
   };
 }

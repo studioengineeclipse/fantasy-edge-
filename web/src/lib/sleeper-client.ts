@@ -31,6 +31,10 @@ async function proxyGet<T>(path: string, search = ""): Promise<T> {
 export const fetchDraft = (draftId: string) => proxyGet<any>(`/draft/${encodeURIComponent(draftId)}`);
 export const fetchDraftPicks = (draftId: string) => proxyGet<any[]>(`/draft/${encodeURIComponent(draftId)}/picks`);
 
+// Traded picks feed semanticHash, so they must actually be read — treating an
+// unavailable read as an empty list produces a confidently wrong board identity.
+export const fetchDraftTradedPicks = (draftId: string) => proxyGet<any[]>(`/draft/${encodeURIComponent(draftId)}/traded_picks`);
+
 /**
  * The player universe, one position at a time. Requesting it unfiltered is
  * refused by the proxy: the full map exceeds the platform response limit.

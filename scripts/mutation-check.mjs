@@ -13,13 +13,14 @@ import { buildLeagueIntelligenceContext } from '../packages/engine/server/fantas
 import { resolveSleeperTarget } from '../api/_lib/sleeper-allowlist.mjs';
 import { createPrefsCookie, readPrefs, readSession, createSessionCookie } from '../api/_lib/session.mjs';
 import { sha256Hex } from '../packages/hash/src/sha256.mjs';
+import { evidenceFingerprint as engineFingerprint, observeSource, REQUIREMENT, rollupEvidence } from '../packages/engine/server/fantasy/source-evidence.mjs';
 
 const SECRET = 'a-session-secret-that-is-long-enough-for-hmac';
 const probes = [];
 
-function probe(name, fn) {
+async function probe(name, fn) {
   try {
-    fn();
+    await fn();
     probes.push({ name, detected: true });
   } catch (error) {
     probes.push({ name, detected: false, reason: error.message });
@@ -27,30 +28,30 @@ function probe(name, fn) {
 }
 
 // 1. A forged session signature must not authenticate.
-probe('forged session signature is rejected', () => {
+await probe('forged session signature is rejected', () => {
   const raw = createSessionCookie(SECRET).split(';')[0].split('=')[1];
   const payload = raw.slice(0, raw.lastIndexOf('.'));
   assert.equal(readSession(SECRET, `b1mu_session=${payload}.forged-signature`), null);
 });
 
 // 2. A prefs cookie must not be replayable as a session.
-probe('prefs cookie cannot be replayed into the session slot', () => {
+await probe('prefs cookie cannot be replayed into the session slot', () => {
   const prefs = createPrefsCookie(SECRET, { season: '2026' }).split(';')[0].split('=')[1];
   assert.equal(readSession(SECRET, `b1mu_session=${prefs}`), null);
 });
 
 // 3. The unfiltered player universe must be refused.
-probe('unfiltered player universe request is refused', () => {
+await probe('unfiltered player universe request is refused', () => {
   assert.equal(resolveSleeperTarget('/players/nfl', new URLSearchParams()).ok, false);
 });
 
 // 4. Path traversal through the proxy must be refused.
-probe('path traversal is refused by the allowlist', () => {
+await probe('path traversal is refused by the allowlist', () => {
   assert.equal(resolveSleeperTarget('/league/1/../../admin').ok, false);
 });
 
 // 5. A win probability must never appear from observed score state alone.
-probe('win probability is never fabricated from observed scores', () => {
+await probe('win probability is never fabricated from observed scores', () => {
   const projection = projectLeagueIntelligence(buildLeagueIntelligenceContext({
     sleeperUserId: 'u1',
     rosters: [{ roster_id: 1, owner_id: 'u1', players: ['a'], starters: ['a'], settings: {} },
@@ -62,7 +63,7 @@ probe('win probability is never fabricated from observed scores', () => {
 });
 
 // 6. The draft engine's semantic hash must change when content changes.
-probe('semantic hash responds to a changed board', () => {
+await probe('semantic hash responds to a changed board', () => {
   const draft = {
     draft_id: 'd1', league_id: 'L1', season: '2026', type: 'snake', status: 'drafting',
     settings: { teams: 2, rounds: 2, slots_rb: 1 }, draft_order: { u1: 1 }, slot_to_roster_id: { 1: 1, 2: 2 },
@@ -78,22 +79,53 @@ probe('semantic hash responds to a changed board', () => {
 });
 
 // 7. The synchronous SHA-256 must not be a stub.
-probe('sha256 produces the FIPS known-answer digest', () => {
+await probe('sha256 produces the FIPS known-answer digest', () => {
   assert.equal(sha256Hex('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
   assert.notEqual(sha256Hex('abc'), sha256Hex('abd'));
 });
 
 // 8. Malformed provider data must drop fields, not invent them.
-probe('malformed roster payloads are dropped rather than defaulted', () => {
+await probe('malformed roster payloads are dropped rather than defaulted', () => {
   const context = buildLeagueIntelligenceContext({ sleeperUserId: 'u1', rosters: [{ owner_id: 'u1' }, null, 'x'] });
   assert.equal(context.rosterSnapshots.length, 0);
 });
 
 // 9. Oversized preference fields must be refused, not truncated into a
 //    different (possibly real) Sleeper account.
-probe('oversized preference identifiers are refused, not truncated', () => {
+await probe('oversized preference identifiers are refused, not truncated', () => {
   assert.throws(() => createPrefsCookie(SECRET, { sleeperUsername: 'x'.repeat(200) }), /too large/);
   assert.equal(readPrefs(SECRET, `b1mu_prefs=${'x'.repeat(4000)}`), null);
+});
+
+// 10. A failed source must never be indistinguishable from an observed-empty one.
+await probe('a failed source is not an observed empty dataset', async () => {
+  const failed = await observeSource('matchups', async () => { throw new Error('down'); });
+  assert.equal(failed.data, null);
+  assert.notDeepEqual(failed.data, []);
+  assert.notEqual(failed.status, 'OBSERVED');
+});
+
+// 11. A required source blocked by a failed dependency cannot roll up complete.
+await probe('a dependency-blocked REQUIRED source cannot report complete', () => {
+  const rollup = rollupEvidence(
+    [{ name: 'nflWeek', requirement: REQUIREMENT.REQUIRED }, { name: 'matchups', requirement: REQUIREMENT.REQUIRED }],
+    [
+      { name: 'nflWeek', status: 'UNAVAILABLE', data: null, reasonCode: 'INVALID_PAYLOAD', blockedBy: null },
+      { name: 'matchups', status: 'NOT_ATTEMPTED', data: null, reasonCode: 'DEPENDENCY_UNAVAILABLE', blockedBy: 'nflWeek' },
+    ],
+  );
+  assert.equal(rollup.complete, false);
+  assert.notEqual(rollup.status, 'OBSERVED');
+});
+
+// 12. Wall-clock drift must not perturb the evidence fingerprint, or autonomous
+//     Omega dedup collapses and the draft churns model calls every poll.
+await probe('evidence fingerprint ignores wall-clock drift but tracks status', () => {
+  const base = [{ name: 'picks', status: 'OBSERVED', origin: 'UPSTREAM', contentHash: 'abc', observedAt: '2026-08-29T10:00:00Z' }];
+  const later = [{ name: 'picks', status: 'OBSERVED', origin: 'UPSTREAM', contentHash: 'abc', observedAt: '2026-08-29T10:00:11Z' }];
+  const gone = [{ name: 'picks', status: 'UNAVAILABLE', origin: 'UPSTREAM', contentHash: null }];
+  assert.equal(engineFingerprint(base), engineFingerprint(later));
+  assert.notEqual(engineFingerprint(base), engineFingerprint(gone));
 });
 
 const undetected = probes.filter((entry) => !entry.detected);

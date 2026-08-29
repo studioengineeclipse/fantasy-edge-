@@ -167,6 +167,7 @@ export default function FantasyCommandCenter() {
   const draft = useLiveDraft({
     draftId,
     sleeperUserId: preferencesQuery.data?.sleeperUserId ?? null,
+    leagueId: preferencesQuery.data?.leagueId ?? null,
     enabled: Boolean(user && draftId),
     askDraftOmega: (input) => draftAskMutation.mutateAsync(input),
   });
@@ -239,6 +240,8 @@ export default function FantasyCommandCenter() {
         transport={draft.transport}
         omega={draft.omega}
         omegaRunStatus={draft.omegaRunStatus}
+        inDoubt={draft.inDoubt}
+        recovery={draft.recovery}
         onAsk={(question: string) => void draft.ask(question)}
         asking={draftAskMutation.isPending}
       />
