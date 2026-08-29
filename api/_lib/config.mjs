@@ -22,6 +22,16 @@ export function readConfig(env = process.env) {
     accessToken,
     sessionSecret,
     openaiApiKey: typeof env.OPENAI_API_KEY === 'string' ? env.OPENAI_API_KEY : '',
+    // Two independent, default-off authorizations. Neither is inferred from key
+    // presence: a key proves the app COULD call a model, not that it MAY send
+    // this operator's private league state to one. Autonomous egress is the
+    // stronger grant — it transmits with nobody watching — so it is separate.
+    egressEnabled: env.B1MU_AI_EGRESS_ENABLED === '1',
+    autonomousEgressEnabled: env.B1MU_AUTONOMOUS_AI_EGRESS_ENABLED === '1',
+    // Optional: pins approval to one exact outbound envelope.
+    approvedEgressPolicyHash: typeof env.B1MU_AI_EGRESS_POLICY_HASH === 'string' && env.B1MU_AI_EGRESS_POLICY_HASH
+      ? env.B1MU_AI_EGRESS_POLICY_HASH
+      : null,
     // Secure cookies everywhere except an explicit local HTTP run.
     secureCookies: env.B1MU_INSECURE_COOKIES !== '1',
     setupRequired: missing.length > 0,

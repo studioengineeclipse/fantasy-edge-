@@ -50,7 +50,7 @@ export function useLiveDraft({
   sleeperUserId: string | null;
   leagueId: string | null;
   enabled: boolean;
-  askDraftOmega: (input: { draftId: string; question: string }) => Promise<any>;
+  askDraftOmega: (input: { draftId: string; question: string; origin?: "U" | "M" }) => Promise<any>;
   modelEnabled?: boolean;
   models?: string[];
   egressPolicyVersion?: number;
@@ -107,7 +107,11 @@ export function useLiveDraft({
     omegaInFlight.current = true;
     setOmegaRunStatus("RECALCULATING");
     try {
-      const result = await askDraftOmega({ draftId, question: "Autonomous material-change analysis" });
+      const result = await askDraftOmega({
+        draftId,
+        question: "Autonomous material-change analysis",
+        origin: "M",
+      });
       // Fence the answer on content+evidence identity, not a version counter.
       if (identityMatches(result?.identity, observation.identity)
         && identityMatches(observerRef.current?.identity, observation.identity)) {
@@ -265,7 +269,7 @@ export function useLiveDraft({
     const at = observer.identity;
     setOmegaRunStatus("RECALCULATING");
     try {
-      const result = await askDraftOmega({ draftId, question });
+      const result = await askDraftOmega({ draftId, question, origin: "U" });
       if (identityMatches(result?.identity, at) && identityMatches(observerRef.current?.identity, at)) {
         setOmega(result);
         setOmegaRunStatus(result?.status === "AI_UNAVAILABLE" ? "ERROR" : "READY");

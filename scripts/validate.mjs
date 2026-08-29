@@ -36,6 +36,7 @@ ok = gate('tests', 'node', [
     .map((name) => `packages/engine/test/${name}.test.mjs`),
   'api/_lib/security.test.mjs',
   'api/_lib/ask-omega.test.mjs',
+  'api/_lib/egress.test.mjs',
   'api/_lib/router.test.mjs',
   'web/src/lib/draft-integrity.test.mjs',
   'web/src/lib/analysis-lease.test.mjs',
@@ -71,8 +72,10 @@ const indeterminate = [
   {
     gate: 'openai-transport-contract',
     status: 'INDETERMINATE',
-    reason: 'No OPENAI_API_KEY is configured. The deterministic path is proven; the model '
-      + 'transport is exercised only against a stub until a key exists.',
+    reason: 'No OPENAI_API_KEY is configured, and model egress additionally requires the '
+      + 'default-off B1MU_AI_EGRESS_ENABLED / B1MU_AUTONOMOUS_AI_EGRESS_ENABLED grants. The '
+      + 'authority gate, envelope minimization and policy-hash fencing are proven against '
+      + 'stubs; the live provider transport is not exercised until Gate C.',
   },
 ];
 

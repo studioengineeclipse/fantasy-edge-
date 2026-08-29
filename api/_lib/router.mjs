@@ -473,13 +473,14 @@ export function createFantasyService(deps) {
       return askLeagueOmega({
         projection,
         question: String(question ?? '').slice(0, 2000),
-        apiKey: deps.openaiApiKey ?? '',
+        authority: deps.egressAuthority,
         fetchFn: deps.fetchFn,
         observedAt: projection.observedAt,
+        origin: 'U',
       });
     },
 
-    async askDraftOmega({ draftId, question }) {
+    async askDraftOmega({ draftId, question, origin = 'U' }) {
       requireSession();
       // Same authority chain as refreshDraft: the browser's draftId selects
       // from the authorized set, it does not define it. Without this, a client
@@ -500,8 +501,11 @@ export function createFantasyService(deps) {
         identity: snapshot.identity,
         evidence: snapshot.evidence,
         question: String(question ?? '').slice(0, 2000),
-        apiKey: deps.openaiApiKey ?? '',
+        authority: deps.egressAuthority,
         fetchFn: deps.fetchFn,
+        // Machine-triggered analysis carries a distinct origin so the runner
+        // can require the separate autonomous authorization.
+        origin: origin === 'M' ? 'M' : 'U',
       });
     },
   };

@@ -7,11 +7,8 @@
 // exactly the substitution this project's doctrine forbids. So each path has
 // its own fallback built from its own observed evidence.
 
-import { buildLayer2DraftFinding, DraftIntelligenceEngine } from '@b1mu/engine/draft-intelligence';
-import { projectLeagueIntelligence } from '@b1mu/engine/league-intelligence-core';
-
-const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
-const LEAGUE_MODEL = 'gpt-5.6-terra';
+import { buildLayer2DraftFinding } from '@b1mu/engine/draft-intelligence';
+import { createEgressRunner, minimizeDraftEnvelope, minimizeLeagueEnvelope } from './egress.mjs';
 
 function askResult({ answer, confidence, unresolved, stateTimestamp = null }) {
   return {
@@ -88,37 +85,61 @@ export function deterministicLeagueAnswer(projection, question) {
 }
 
 /**
- * League-wide Ask Ω. Falls back to the deterministic answer with no key, and
- * also whenever the model path fails — the floor is never skipped.
+ * League-wide Ask Ω.
+ *
+ * Transport is delegated to the EgressRunner, which enforces authority before
+ * anything leaves the server, and the payload is the MINIMIZED envelope — not
+ * the whole projection. This function previously posted every roster's
+ * playerIds, owner ids, transaction ids and FAAB bids to OpenAI on the strength
+ * of a key being present.
  */
-export async function askLeagueOmega({ projection, question, apiKey = '', fetchFn = fetch, observedAt = null }) {
+export async function askLeagueOmega({
+  projection, question, authority = null, fetchFn = fetch, observedAt = null, origin = 'U',
+}) {
   const deterministic = deterministicLeagueAnswer(projection, question);
-  if (!apiKey) return { ...deterministic, stateTimestamp: observedAt, status: 'DETERMINISTIC_ONLY' };
 
-  const system =
-    'You are Ask Ω for B1μ Fantasy Edge. Answer ONLY from the supplied observed league projection. '
-    + 'Never invent injuries, projections, ADP, value, odds or news. Never issue a forced recommendation. '
-    + 'Return JSON: { "answer": string, "confidence": string, "unresolved": string[] }.';
+  // No authority means no transmission — and the deterministic floor is the
+  // answer, not an error.
+  if (!authority?.allowManual && !(origin === 'M' && authority?.allowAutonomous)) {
+    return {
+      ...deterministic,
+      stateTimestamp: observedAt,
+      status: 'DETERMINISTIC_ONLY',
+      egress: { transmitted: false, reason: authority?.state ?? 'NO_MODEL_CAPABILITY' },
+    };
+  }
+
+  const run = createEgressRunner({
+    authority,
+    fetchFn,
+    system: 'You are Ask Ω for B1μ Fantasy Edge. Answer ONLY from the supplied observed league '
+      + 'evidence. Never invent injuries, projections, ADP, value, odds or news. Never issue a '
+      + 'forced recommendation. Return JSON: { "answer": string, "confidence": string, '
+      + '"unresolved": string[] }.',
+  });
 
   try {
-    const response = await fetchFn(OPENAI_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model: LEAGUE_MODEL,
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: JSON.stringify({ question, projection }) },
-        ],
-        response_format: { type: 'json_object' },
-      }),
+    const outcome = await run({
+      origin,
+      purpose: 'LEAGUE_QUESTION',
+      envelope: minimizeLeagueEnvelope(projection, question),
+      analysisIdentity: observedAt,
     });
-    if (!response.ok) throw new Error(`OpenAI responded with HTTP ${response.status}`);
-    const body = await response.json();
-    const content = body?.choices?.[0]?.message?.content;
-    if (typeof content !== 'string' || !content.trim()) throw new Error('OpenAI returned no structured content');
+
+    if (!outcome.transmitted || !outcome.body) {
+      return {
+        ...deterministic,
+        stateTimestamp: observedAt,
+        status: outcome.transmitted ? 'AI_UNAVAILABLE' : 'DETERMINISTIC_ONLY',
+        egress: { transmitted: outcome.transmitted, reason: outcome.reason, receipt: outcome.receipt },
+      };
+    }
+
+    const content = outcome.body?.choices?.[0]?.message?.content
+      ?? outcome.body?.output?.[0]?.content?.[0]?.text;
+    if (typeof content !== 'string' || !content.trim()) throw new Error('model returned no structured content');
     const parsed = JSON.parse(content);
-    if (typeof parsed?.answer !== 'string' || !parsed.answer.trim()) throw new Error('OpenAI returned no answer');
+    if (typeof parsed?.answer !== 'string' || !parsed.answer.trim()) throw new Error('model returned no answer');
 
     return {
       ...askResult({
@@ -130,6 +151,9 @@ export async function askLeagueOmega({ projection, question, apiKey = '', fetchF
         stateTimestamp: observedAt,
       }),
       status: 'MODEL_ANSWERED',
+      // A sanitized shape-only receipt, returned to the authenticated client
+      // rather than written to externally persisted platform logs.
+      egress: { transmitted: true, receipt: outcome.receipt },
     };
   } catch (error) {
     return {
@@ -148,18 +172,85 @@ export async function askLeagueOmega({ projection, question, apiKey = '', fetchF
  * Draft-scoped Ask Ω over server-rebuilt authoritative state. The returned
  * identity lets the browser discard an answer whose draft has moved on.
  */
-export async function askDraftOmega({ state, identity, question, apiKey = '', fetchFn = fetch }) {
+export async function askDraftOmega({
+  state, identity, evidence = null, question, authority = null, fetchFn = fetch, origin = 'U',
+}) {
   if (!state) {
     return {
       status: 'INDETERMINATE',
       identity: null,
       recommendation: null,
       layer2: null,
-      unresolved: ['No active draft was found for this workspace'],
+      unresolved: ['No verified draft board is available for this workspace'],
     };
   }
 
-  const engine = new DraftIntelligenceEngine({ apiKey, fetchFn });
-  const analysis = await engine.analyze({ state, question });
-  return { ...analysis, identity, deterministic: buildLayer2DraftFinding(state) };
+  // The deterministic finding is always computed, with or without a model.
+  const layer2 = buildLayer2DraftFinding(state);
+  const base = { identity, evidence, deterministic: layer2, recommendation: null };
+
+  const permitted = origin === 'M' ? authority?.allowAutonomous : authority?.allowManual;
+  if (!permitted) {
+    return {
+      ...base,
+      status: 'DETERMINISTIC_ONLY',
+      layer2,
+      egress: { transmitted: false, reason: authority?.state ?? 'NO_MODEL_CAPABILITY' },
+    };
+  }
+
+  const { envelope, aliases } = minimizeDraftEnvelope(state, question);
+  const run = createEgressRunner({
+    authority,
+    fetchFn,
+    system: 'You are Layer 3 of B1μ Fantasy Edge Ω live-draft intelligence. Synthesize only the '
+      + 'supplied verified draft state. Return JSON: { "candidateRef": string|null, "position": '
+      + '"SUPPORT"|"OPPOSE"|"CONDITIONAL"|"INDETERMINATE", "reasons": string[], '
+      + '"reversalConditions": string[], "unresolved": string[] }. Never invent external facts.',
+  });
+
+  try {
+    const outcome = await run({
+      origin,
+      purpose: origin === 'M' ? 'DRAFT_MATERIAL_CHANGE' : 'DRAFT_QUESTION',
+      envelope,
+      analysisIdentity: identity?.semanticHash ?? null,
+    });
+
+    if (!outcome.transmitted || !outcome.body) {
+      return { ...base, status: 'AI_UNAVAILABLE', layer2, egress: { transmitted: outcome.transmitted, reason: outcome.reason } };
+    }
+
+    const content = outcome.body?.choices?.[0]?.message?.content
+      ?? outcome.body?.output?.[0]?.content?.[0]?.text;
+    const parsed = JSON.parse(String(content ?? '{}'));
+
+    // Resolve the alias back to a real player id HERE, on the server, and only
+    // if it is one we actually issued. An invented ref resolves to nothing.
+    const realPlayerId = parsed?.candidateRef ? aliases.get(String(parsed.candidateRef)) ?? null : null;
+    const recommendation = realPlayerId
+      ? (state.candidates ?? []).find((candidate) => candidate.playerId === realPlayerId) ?? null
+      : null;
+
+    return {
+      ...base,
+      status: recommendation ? 'MODEL_ANSWERED' : 'INDETERMINATE',
+      layer2,
+      recommendation,
+      layer3: {
+        position: parsed?.position ?? 'INDETERMINATE',
+        reasons: Array.isArray(parsed?.reasons) ? parsed.reasons.slice(0, 8) : [],
+        reversalConditions: Array.isArray(parsed?.reversalConditions) ? parsed.reversalConditions.slice(0, 8) : [],
+        unresolved: Array.isArray(parsed?.unresolved) ? parsed.unresolved.slice(0, 8) : [],
+      },
+      egress: { transmitted: true, receipt: outcome.receipt },
+    };
+  } catch (error) {
+    return {
+      ...base,
+      status: 'AI_UNAVAILABLE',
+      layer2,
+      unresolved: [error instanceof Error ? error.message : 'Model reasoning unavailable'],
+    };
+  }
 }

@@ -11,7 +11,16 @@ import { ChevronRight, KeyRound, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-type Health = { setupRequired: boolean; missing: string[]; aiLayer: string } | null;
+type Health = { setupRequired: boolean; missing: string[]; aiEgress: string } | null;
+
+/** Four distinct states — a key present is never reported as "AI on". */
+const EGRESS_LABEL: Record<string, string> = {
+  NO_MODEL_CAPABILITY: "deterministic only (no model configured)",
+  CAPABILITY_PRESENT_EGRESS_DISABLED: "deterministic only — a model key is present but transmission is not authorized",
+  MANUAL_EGRESS_ENABLED: "model answers on request only",
+  AUTONOMOUS_EGRESS_ENABLED: "model answers on request and automatically during a draft",
+  AUTHORITY_STALE: "deterministic only — the approved egress policy no longer matches this build",
+};
 
 export function Login({ onAuthenticated }: { onAuthenticated: () => void }) {
   const [token, setToken] = useState("");
@@ -122,7 +131,7 @@ export function Login({ onAuthenticated }: { onAuthenticated: () => void }) {
           <span>
             Sleeper is read through a server-side proxy with a read-only allowlist. This workspace
             never writes to Sleeper and never asks for your Sleeper password.
-            {health ? ` AI layer: ${health.aiLayer === "CONFIGURED" ? "configured" : "deterministic only"}.` : ""}
+            {health?.aiEgress ? ` AI: ${EGRESS_LABEL[health.aiEgress] ?? health.aiEgress}.` : ""}
           </span>
         </p>
       </section>

@@ -14,6 +14,7 @@ import { resolveSleeperTarget } from '../api/_lib/sleeper-allowlist.mjs';
 import { createPrefsCookie, readPrefs, readSession, createSessionCookie } from '../api/_lib/session.mjs';
 import { sha256Hex } from '../packages/hash/src/sha256.mjs';
 import { evidenceFingerprint as engineFingerprint, observeSource, REQUIREMENT, rollupEvidence } from '../packages/engine/server/fantasy/source-evidence.mjs';
+import { AI_EGRESS_POLICY, egressPolicyHash, minimizeLeagueEnvelope, resolveEgressAuthority } from '../api/_lib/egress.mjs';
 
 const SECRET = 'a-session-secret-that-is-long-enough-for-hmac';
 const probes = [];
@@ -126,6 +127,44 @@ await probe('evidence fingerprint ignores wall-clock drift but tracks status', (
   const gone = [{ name: 'picks', status: 'UNAVAILABLE', origin: 'UPSTREAM', contentHash: null }];
   assert.equal(engineFingerprint(base), engineFingerprint(later));
   assert.notEqual(engineFingerprint(base), engineFingerprint(gone));
+});
+
+// 13. A model key must never by itself authorize transmission.
+await probe('an API key alone does not authorize model egress', () => {
+  const authority = resolveEgressAuthority({ openaiApiKey: 'sk-anything', egressEnabled: false });
+  assert.equal(authority.allowManual, false);
+  assert.equal(authority.allowAutonomous, false);
+});
+
+// 14. Autonomous transmission needs its own grant, never the manual one.
+await probe('manual egress authority does not grant autonomous egress', () => {
+  const authority = resolveEgressAuthority({ openaiApiKey: 'sk', egressEnabled: true, autonomousEgressEnabled: false });
+  assert.equal(authority.allowManual, true);
+  assert.equal(authority.allowAutonomous, false);
+});
+
+// 15. Widening the outbound envelope must invalidate a prior approval.
+await probe('a changed egress envelope invalidates the approved policy hash', () => {
+  const widened = egressPolicyHash({ ...AI_EGRESS_POLICY, league: [...AI_EGRESS_POLICY.league, 'rosterPlayerIds'] });
+  assert.notEqual(widened, egressPolicyHash());
+  const stale = resolveEgressAuthority({
+    openaiApiKey: 'sk', egressEnabled: true, approvedPolicyHash: widened,
+  });
+  assert.equal(stale.allowManual, false, 'a stale approval must fail closed');
+});
+
+// 16. The minimized envelope must not carry raw roster/transaction identity.
+await probe('the league egress envelope omits private identifiers', () => {
+  const envelope = minimizeLeagueEnvelope({
+    matchup: { myRosterId: 1, opponentRosterId: 2, myPoints: 10, opponentPoints: 9, scoreDifferential: 1 },
+    players: { myRosterId: 1, rosters: [{ rosterId: 1, playerIds: ['SECRET_PLAYER'], starterIds: [], playerCount: 1, starterCount: 0 }] },
+    waivers: { market: null, recentTransactions: [{ transactionId: 'SECRET_TXN' }] },
+    trades: { recentTrades: [] },
+    edge: { signals: [] },
+  });
+  const serialized = JSON.stringify(envelope);
+  assert.ok(!serialized.includes('SECRET_PLAYER'));
+  assert.ok(!serialized.includes('SECRET_TXN'));
 });
 
 const undetected = probes.filter((entry) => !entry.detected);

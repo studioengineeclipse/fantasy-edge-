@@ -1,6 +1,6 @@
 {
   "service": "b1mu-fantasy-edge",
-  "generatedAt": "2026-08-29T20:25:58.304Z",
+  "generatedAt": "2026-08-29T20:30:49.069Z",
   "commit": null,
   "executed": [
     {
@@ -47,7 +47,7 @@
     {
       "gate": "openai-transport-contract",
       "status": "INDETERMINATE",
-      "reason": "No OPENAI_API_KEY is configured. The deterministic path is proven; the model transport is exercised only against a stub until a key exists."
+      "reason": "No OPENAI_API_KEY is configured, and model egress additionally requires the default-off B1MU_AI_EGRESS_ENABLED / B1MU_AUTONOMOUS_AI_EGRESS_ENABLED grants. The authority gate, envelope minimization and policy-hash fencing are proven against stubs; the live provider transport is not exercised until Gate C."
     }
   ],
   "verdict": "LOCAL_GATES_PASS",

@@ -13,6 +13,7 @@ import {
   createFantasyService, DraftNotInWorkspaceError, PreferencesMissingError, UnauthenticatedError,
 } from './router.mjs';
 import { createSleeperAdapter } from './sleeper-adapter.mjs';
+import { resolveEgressAuthority } from './egress.mjs';
 import {
   clearPrefsCookie, clearSessionCookie, createPrefsCookie, readPrefs, readSession,
 } from './session.mjs';
@@ -55,7 +56,14 @@ export function buildContext({ request, config, setCookie, fetchFn = fetch }) {
     },
     sleeper,
     draftClient: new SleeperDraftClient({ fetchFn }),
-    openaiApiKey: config.openaiApiKey,
+    // Resolved once per request: capability, both authorizations, and policy
+    // freshness. The service never sees a raw key.
+    egressAuthority: resolveEgressAuthority({
+      openaiApiKey: config.openaiApiKey,
+      egressEnabled: config.egressEnabled,
+      autonomousEgressEnabled: config.autonomousEgressEnabled,
+      approvedPolicyHash: config.approvedEgressPolicyHash,
+    }),
     fetchFn,
   });
 
@@ -104,6 +112,9 @@ export const appRouter = t.router({
       .input(z.object({
         draftId: z.string().min(1).max(64).nullable().optional(),
         question: z.string().trim().min(2).max(2000),
+        // U = the operator asked. M = a materiality trigger fired. The second
+        // needs its own authorization, so the client cannot silently upgrade.
+        origin: z.enum(['U', 'M']).optional(),
       }))
       .mutation(run(({ ctx, input }) => ctx.service.askDraftOmega(input))),
   }),

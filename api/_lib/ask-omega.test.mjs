@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { askDraftOmega, askLeagueOmega, deterministicLeagueAnswer } from './ask-omega.mjs';
+import { resolveEgressAuthority } from './egress.mjs';
+
+const grantManual = () => resolveEgressAuthority({ openaiApiKey: 'sk-test-key', egressEnabled: true });
 import { buildLeagueIntelligenceContext } from '@b1mu/engine/sleeper-normalize';
 import { projectLeagueIntelligence } from '@b1mu/engine/league-intelligence-core';
 import { identityMatches, semanticIdentity } from './draft-snapshot.mjs';
@@ -43,7 +46,11 @@ test('the league-wide fallback answers from observed evidence, not the draft boa
 });
 
 test('league Ask Omega is deterministic-only with no API key', async () => {
-  const result = await askLeagueOmega({ projection: projection(), question: 'Where do I stand?', apiKey: '' });
+  const result = await askLeagueOmega({
+    projection: projection(),
+    question: 'Where do I stand?',
+    authority: resolveEgressAuthority({ openaiApiKey: '' }),
+  });
   assert.equal(result.status, 'DETERMINISTIC_ONLY');
   assert.equal(result.recommendation, null);
   assert.ok(result.unresolved.some((u) => /Model reasoning layers are unavailable/.test(u)));
@@ -55,7 +62,7 @@ test('league Ask Omega never sends the key anywhere but OpenAI, and uses the mod
   const result = await askLeagueOmega({
     projection: projection(),
     question: 'Where do I stand?',
-    apiKey: 'sk-test-key',
+    authority: grantManual(),
     fetchFn: async (url, init) => {
       seenUrl = url;
       seenAuth = init.headers.Authorization;
@@ -77,7 +84,7 @@ test('a failing model call falls back to deterministic evidence rather than erro
     async () => new Response(JSON.stringify({ choices: [] }), { status: 200 }),
     async () => { throw new TypeError('network down'); },
   ]) {
-    const result = await askLeagueOmega({ projection: projection(), question: 'q', apiKey: 'sk-x', fetchFn });
+    const result = await askLeagueOmega({ projection: projection(), question: 'q', authority: grantManual(), fetchFn });
     assert.equal(result.status, 'AI_UNAVAILABLE');
     assert.match(result.answer, /Deterministic answer from observed Sleeper state/);
     assert.equal(result.recommendation, null);
@@ -87,7 +94,10 @@ test('a failing model call falls back to deterministic evidence rather than erro
 test('draft Ask Omega is deterministic-only without a key and carries its semantic identity', async () => {
   const state = draftState();
   const identity = semanticIdentity(state);
-  const result = await askDraftOmega({ state, identity, question: 'Who now?', apiKey: '' });
+  const result = await askDraftOmega({
+    state, identity, question: 'Who now?',
+    authority: resolveEgressAuthority({ openaiApiKey: '' }),
+  });
 
   assert.equal(result.status, 'DETERMINISTIC_ONLY');
   assert.equal(result.recommendation, null);
@@ -98,7 +108,7 @@ test('draft Ask Omega is deterministic-only without a key and carries its semant
 });
 
 test('draft Ask Omega reports INDETERMINATE when no draft exists, instead of guessing', async () => {
-  const result = await askDraftOmega({ state: null, identity: null, question: 'Who now?', apiKey: 'sk-x' });
+  const result = await askDraftOmega({ state: null, identity: null, question: 'Who now?', authority: grantManual() });
   assert.equal(result.status, 'INDETERMINATE');
   assert.equal(result.recommendation, null);
 });
