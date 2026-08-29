@@ -81,10 +81,28 @@ export function createSleeperAdapter({ fetchFn = fetch, timeoutMs = 8000 } = {})
     getLeagueTransactions: (leagueId, week) => get(`/league/${encodeURIComponent(leagueId)}/transactions/${encodeURIComponent(week)}`),
     getUserDrafts: (userId, season) => get(`/user/${encodeURIComponent(userId)}/drafts/nfl/${encodeURIComponent(season)}`),
 
+    /**
+     * The current NFL week, or a typed failure.
+     *
+     * This deliberately has no fallback. It previously ended `? week : 1`,
+     * which meant an HTTP-200 body with a missing or malformed week silently
+     * became week 1 — and mid-season that renders week 1 matchups and
+     * transactions as the current week. That is fabricated data, which is
+     * strictly worse than absent data: callers cannot tell it is wrong.
+     *
+     * Throwing lets SourceEvidence mark nflWeek UNAVAILABLE and mark the reads
+     * that depend on it NOT_ATTEMPTED blockedBy nflWeek.
+     */
     async getNflWeek() {
       const state = await get('/state/nfl');
-      const week = Number(state?.week);
-      return Number.isInteger(week) && week > 0 ? week : 1;
+      if (!state || typeof state !== 'object' || Array.isArray(state)) {
+        throw new TypeError('invalid Sleeper NFL state: expected an object');
+      }
+      const week = state.week;
+      if (typeof week !== 'number' || !Number.isInteger(week) || week <= 0) {
+        throw new TypeError('invalid Sleeper NFL state: missing or invalid week');
+      }
+      return week;
     },
   };
 }

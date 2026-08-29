@@ -29,10 +29,28 @@ import { transitionSyncUiStatus, type SyncUiStatus } from "@/shared/fantasy-sync
 
 const CAPSULE_KEY = "b1mu.last-known-state.v1";
 
+// Freshness answers "how current is the last VERIFIED observation".
+// Completeness ("how much did we actually see") is a separate dimension and is
+// returned as `evidence`. They must not be merged: a partial result taken one
+// second ago is fresh but incomplete, and a complete result from an hour ago is
+// stale but whole.
+//
+// The subtlety this fixes: freshness is measured from `completedAt`, which is
+// now written ONLY on a complete observation. A fresh partial result therefore
+// has no completedAt, so it correctly reads STALE-with-respect-to-full-sync
+// rather than being labelled LIVE-complete off its attempt timestamp.
 function getFreshness(data: DashboardData | null, online: boolean): "LIVE" | "STALE" | "OFFLINE" {
   if (!online) return "OFFLINE";
   const stamp = data?.selectedLeague?.lastSyncedAt ?? data?.latestSync?.completedAt;
   return stamp && Date.now() - new Date(stamp).getTime() < 5 * 60 * 1000 ? "LIVE" : "STALE";
+}
+
+/** Completeness of the most recent attempt, reported alongside freshness. */
+function getCompleteness(data: DashboardData | null): "COMPLETE" | "PARTIAL" | "UNAVAILABLE" | "UNKNOWN" {
+  const evidence = (data as any)?.evidence;
+  if (!evidence) return "UNKNOWN";
+  if (evidence.complete) return "COMPLETE";
+  return evidence.status === "UNAVAILABLE" ? "UNAVAILABLE" : "PARTIAL";
 }
 
 function SyncSetup({ defaults, syncing, onSync }: { defaults: DashboardData | null; syncing: boolean; onSync: (username: string, season: string) => void }) {
@@ -115,10 +133,15 @@ export default function FantasyCommandCenter() {
   });
   const refresh = trpc.fantasy.refresh.useMutation({
     onMutate: beginSync,
-    onSuccess: () => {
-      finishSync(transitionSyncUiStatus("running", { type: "success" }).status);
+    // A refresh that returns partial evidence must not report success. The
+    // server already decided; the UI reflects that decision rather than
+    // assuming a 200 means everything was observed.
+    onSuccess: (result: any) => {
+      const outcome = result?.latestSync?.status === "partial" ? "partial" as const : "success" as const;
+      finishSync(transitionSyncUiStatus("running", { type: outcome }).status);
       void invalidateAll();
-      toast.success("League state refreshed.");
+      if (result?.evidence?.complete === false) toast.warning("League state refreshed with partial evidence — some sources were unavailable.");
+      else toast.success("League state refreshed.");
     },
     onError: (error) => {
       const recovery = transitionSyncUiStatus("running", { type: "failure" });
@@ -206,6 +229,7 @@ export default function FantasyCommandCenter() {
   const view = data ?? ({ rosterSnapshots: [], matchups: [], transactions: [], players: [] } as unknown as DashboardData);
   const syncing = !canTriggerManualRefresh(syncUiStatus);
   const freshness = getFreshness(data, online);
+  const completeness = getCompleteness(data);
 
   const routeContent = route === "Draft"
     ? <LiveDraftOmega
@@ -234,7 +258,7 @@ export default function FantasyCommandCenter() {
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-slate-500"><ShieldCheck className="h-4 w-4 text-cyan-300" />Server-proxied Sleeper · browser Ω runtime <span className="border-l border-white/10 pl-2 uppercase tracking-[.12em] text-slate-400">sync: {currentSyncStatus}</span></div>
           <div className="flex items-center gap-3">
-            <FreshnessBadge state={freshness} stamp={stamp} />
+            <FreshnessBadge state={freshness} stamp={stamp} completeness={completeness} />
             <Button onClick={() => refresh.mutate()} disabled={syncing || !data?.preferences?.sleeperUsername} variant="outline" className="rounded-none border-white/15 bg-transparent hover:bg-white/5"><RefreshCw className={`mr-2 h-4 w-4 ${syncing ? "animate-spin" : ""}`} />Refresh</Button>
           </div>
         </div>
@@ -258,7 +282,7 @@ export default function FantasyCommandCenter() {
     <div className="lg:hidden">
       <header className="sticky top-0 z-20 flex items-center justify-between border-b border-white/10 bg-[#0b101a]/95 px-4 py-3 backdrop-blur">
         <div className="flex items-center gap-2"><div className="grid h-8 w-8 place-items-center bg-[#8d75ff] text-[#070b12]"><BrainCircuit className="h-4 w-4" /></div><span className="font-semibold">B1μ Ω</span>{isDraftLive ? <span className="text-[9px] font-black uppercase tracking-[.1em] text-cyan-300">● draft live</span> : <span className="text-[9px] uppercase tracking-[.1em] text-slate-500">{currentSyncStatus}</span>}</div>
-        <FreshnessBadge state={freshness} stamp={stamp} />
+        <FreshnessBadge state={freshness} stamp={stamp} completeness={completeness} />
       </header>
       <main className="p-3 pb-24">{!hasLeague ? <SyncSetup defaults={data} onSync={startSync} syncing={syncing} /> : <div className="space-y-3"><section className="overflow-hidden border border-white/10 bg-[#0d131e] p-4">{routeContent}</section>{route !== "Draft" ? <MobileSleeperCompanion /> : null}</div>}</main>
       <nav className="fixed inset-x-0 bottom-0 z-30 flex gap-0.5 overflow-x-auto border-t border-white/10 bg-[#0b101a]/95 px-[max(.35rem,env(safe-area-inset-left))] pb-[max(.45rem,env(safe-area-inset-bottom))] pt-1.5 backdrop-blur">

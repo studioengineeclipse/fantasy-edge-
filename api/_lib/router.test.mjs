@@ -95,15 +95,23 @@ test('dashboard reports live Sleeper state addressed by the stored user_id', asy
   assert.deepEqual(calls.at(-1), ['getUserLeagues', 'u-123', '2026']);
 });
 
-test('intelligence degrades truthfully when no league is selected', async () => {
-  const { service } = harness({ prefs: { sleeperUserId: 'u-123', season: '2026', leagueId: null } });
+test('intelligence reports a configuration outcome, not a source failure, when there are no leagues', async () => {
+  const { service } = harness({
+    prefs: { sleeperUserId: 'u-123', season: '2026', leagueId: null },
+    sleeper: { getUserLeagues: async () => [] },
+  });
   const intelligence = await service.intelligence();
+  assert.equal(intelligence.leagueSelection, 'NO_LEAGUES');
   assert.equal(intelligence.matchup.label, 'provider-limited');
   assert.equal(intelligence.matchup.winProbability, null);
-  assert.ok(intelligence.unresolved.some((u) => /No league is selected/.test(u)));
+  assert.ok(intelligence.evidence.unresolved.some((u) => /NO_LEAGUES/.test(u)));
 });
 
-test('a failing sub-fetch degrades that section instead of failing the whole projection', async () => {
+// REWRITTEN. The previous version asserted `waivers.market === null` and called
+// that "reports nothing, not a guess" — but null there is indistinguishable from
+// *observed* nothing, which is the defect itself. The test encoded the bug. What
+// actually matters is that the failure is still legible as a failure.
+test('a failing source degrades its section AND stays reportable as unavailable', async () => {
   const { service } = harness({
     prefs: { sleeperUserId: 'u-123', season: '2026', leagueId: 'L1' },
     sleeper: {
@@ -113,9 +121,118 @@ test('a failing sub-fetch degrades that section instead of failing the whole pro
     },
   });
   const intelligence = await service.intelligence();
+
   assert.equal(intelligence.players.rosters.length, 1, 'the section that succeeded is preserved');
-  assert.equal(intelligence.waivers.market, null, 'the section that failed reports nothing, not a guess');
+
+  // The projection still degrades safely...
+  assert.equal(intelligence.waivers.market, null);
   assert.equal(intelligence.matchup.scoreDifferential, null);
+
+  // ...but the caller can now tell WHY it is null, which is the whole point.
+  assert.equal(intelligence.evidence.sources.matchups.status, 'UNAVAILABLE');
+  assert.equal(intelligence.evidence.complete, false);
+  assert.equal(intelligence.sync.status, 'partial');
+  assert.equal(intelligence.sync.lastSyncedAt, null, 'a partial attempt is not a full sync');
+  assert.ok(intelligence.evidence.unresolved.some((entry) => entry.includes('matchups')));
+});
+
+test('a week failure blocks its dependents rather than querying a guessed week', async () => {
+  const queried = [];
+  const { service } = harness({
+    prefs: { sleeperUserId: 'u-123', season: '2026', leagueId: 'L1' },
+    sleeper: {
+      getNflWeek: async () => { throw new TypeError('invalid Sleeper NFL state: missing or invalid week'); },
+      getLeagueRosters: async () => [],
+      getLeagueMatchups: async (_id, week) => { queried.push(week); return []; },
+      getLeagueTransactions: async (_id, week) => { queried.push(week); return []; },
+    },
+  });
+  const intelligence = await service.intelligence();
+
+  assert.deepEqual(queried, [], 'no week-scoped read may run against a synthesized week');
+  assert.equal(intelligence.evidence.sources.nflWeek.status, 'UNAVAILABLE');
+  assert.equal(intelligence.evidence.sources.matchups.status, 'NOT_ATTEMPTED');
+  assert.equal(intelligence.evidence.sources.matchups.blockedBy, 'nflWeek');
+  assert.equal(intelligence.week, null, 'week is unknown, never 1');
+  assert.equal(intelligence.sync.status, 'partial');
+});
+
+test('an unavailable source never rolls up as a completed sync', async () => {
+  const { service } = harness({
+    prefs: { sleeperUserId: 'u-123', season: '2026', leagueId: 'L1' },
+    sleeper: {
+      getNflWeek: async () => 5,
+      getLeagueRosters: async () => { throw new Error('sleeper 500'); },
+      getLeagueMatchups: async () => [],
+      getLeagueTransactions: async () => [],
+    },
+  });
+  const dashboard = await service.dashboard();
+  assert.notEqual(dashboard.latestSync.status, 'completed');
+  assert.equal(dashboard.latestSync.completedAt, null);
+  assert.equal(dashboard.selectedLeague.lastSyncedAt, null);
+  // Freshness is temporal and stays LIVE — completeness is reported separately,
+  // never folded into staleness.
+  assert.equal(dashboard.freshness, 'LIVE');
+  assert.equal(dashboard.evidence.complete, false);
+});
+
+test('a fully observed league reports completed, with a real completedAt', async () => {
+  const { service } = harness({
+    prefs: { sleeperUserId: 'u-123', season: '2026', leagueId: 'L1' },
+    sleeper: {
+      getNflWeek: async () => 5,
+      getLeagueRosters: async () => [],
+      getLeagueMatchups: async () => [],
+      getLeagueTransactions: async () => [],
+    },
+  });
+  const dashboard = await service.dashboard();
+  assert.equal(dashboard.latestSync.status, 'completed');
+  assert.equal(typeof dashboard.latestSync.completedAt, 'string');
+  assert.equal(dashboard.evidence.complete, true);
+  // The deliberately-skipped player universe must not make this partial.
+  assert.equal(dashboard.evidence.sources.players.status, 'OUT_OF_SCOPE');
+});
+
+test('a configured league that no longer exists is reported, never silently swapped', async () => {
+  const { service } = harness({
+    prefs: { sleeperUserId: 'u-123', season: '2026', leagueId: 'GONE' },
+    sleeper: {
+      getUserLeagues: async () => ([
+        { league_id: 'L1', name: 'Other', season: '2026', sport: 'nfl', status: 'in_season', total_rosters: 12, avatar: null },
+      ]),
+    },
+  });
+  const dashboard = await service.dashboard();
+  assert.equal(dashboard.leagueSelection, 'STALE_SELECTION');
+  assert.equal(dashboard.selectedLeague, null, 'must not fall back to leagues[0]');
+  assert.equal(dashboard.configuredLeagueId, 'GONE');
+});
+
+test('multiple leagues with none configured require an explicit selection', async () => {
+  const { service } = harness({
+    prefs: { sleeperUserId: 'u-123', season: '2026', leagueId: null },
+    sleeper: {
+      getUserLeagues: async () => ([
+        { league_id: 'L1', name: 'A', season: '2026', sport: 'nfl', status: 'in_season', total_rosters: 12, avatar: null },
+        { league_id: 'L2', name: 'B', season: '2026', sport: 'nfl', status: 'in_season', total_rosters: 10, avatar: null },
+      ]),
+    },
+  });
+  const intelligence = await service.intelligence();
+  assert.equal(intelligence.leagueSelection, 'SELECTION_REQUIRED');
+  assert.equal(intelligence.availableLeagues.length, 2);
+});
+
+test('exactly one league may be selected automatically', async () => {
+  const { service } = harness({
+    prefs: { sleeperUserId: 'u-123', season: '2026', leagueId: null },
+    sleeper: { getNflWeek: async () => 5, getLeagueRosters: async () => [], getLeagueMatchups: async () => [], getLeagueTransactions: async () => [] },
+  });
+  const dashboard = await service.dashboard();
+  assert.equal(dashboard.leagueSelection, 'CONFIGURED');
+  assert.equal(dashboard.selectedLeague.sleeperLeagueId, 'L1');
 });
 
 test('liveDraft advertises the client-polling transport rather than the SSE runtime', async () => {

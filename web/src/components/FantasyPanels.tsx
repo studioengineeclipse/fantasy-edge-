@@ -85,16 +85,59 @@ export const NAV: Array<{ name: RouteName; icon: typeof Home }> = [
   { name: "Ask Ω", icon: MessageCircle },
 ];
 
-export function FreshnessBadge({ state, stamp }: { state: "LIVE" | "STALE" | "OFFLINE"; stamp?: Date | string | null }) {
+// Freshness and completeness are rendered as two separate badges on purpose.
+// One says how current the last verified observation is; the other says how much
+// of it we actually saw. Collapsing them into a single indicator is what let a
+// fresh-but-incomplete result read as fully LIVE.
+export function FreshnessBadge({ state, stamp, completeness }: {
+  state: "LIVE" | "STALE" | "OFFLINE";
+  stamp?: Date | string | null;
+  completeness?: "COMPLETE" | "PARTIAL" | "UNAVAILABLE" | "UNKNOWN";
+}) {
   const tone = state === "LIVE"
     ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300"
     : state === "STALE"
       ? "border-amber-400/30 bg-amber-400/10 text-amber-300"
       : "border-slate-400/30 bg-slate-400/10 text-slate-300";
-  return <div className={`inline-flex items-center gap-2 border px-2.5 py-1 text-[10px] font-black tracking-[.13em] ${tone}`}>
-    <CircleDot className="h-3 w-3" />{state}
-    <span className="hidden font-medium tracking-normal opacity-70 xl:inline">{stamp ? new Date(stamp).toLocaleString() : "No sync"}</span>
+  const completenessTone = completeness === "PARTIAL"
+    ? "border-amber-400/30 bg-amber-400/10 text-amber-300"
+    : "border-rose-400/30 bg-rose-400/10 text-rose-300";
+  return <div className="inline-flex items-center gap-1.5">
+    <div className={`inline-flex items-center gap-2 border px-2.5 py-1 text-[10px] font-black tracking-[.13em] ${tone}`}>
+      <CircleDot className="h-3 w-3" />{state}
+      <span className="hidden font-medium tracking-normal opacity-70 xl:inline">{stamp ? new Date(stamp).toLocaleString() : "No full sync"}</span>
+    </div>
+    {completeness && completeness !== "COMPLETE" && completeness !== "UNKNOWN"
+      ? <div className={`inline-flex items-center gap-1 border px-2 py-1 text-[10px] font-black tracking-[.13em] ${completenessTone}`}>
+          <AlertTriangle className="h-3 w-3" />{completeness === "PARTIAL" ? "PARTIAL EVIDENCE" : "NO EVIDENCE"}
+        </div>
+      : null}
   </div>;
+}
+
+/**
+ * Renders a section whose source could not be read. Deliberately distinct from
+ * the "observed nothing" copy: "we did not find out" and "there is nothing" are
+ * different claims, and only one of them is ever safe to assert.
+ */
+export function SourceUnavailable({ source, evidence }: { source: string; evidence?: any }) {
+  const detail = evidence?.sources?.[source];
+  const reason = detail?.blockedBy
+    ? `not attempted — blocked by ${detail.blockedBy}`
+    : detail?.reasonCode
+      ? `unavailable — ${String(detail.reasonCode).toLowerCase().replaceAll("_", " ")}`
+      : "unavailable";
+  return <div className="flex gap-2 border-y border-rose-300/15 bg-rose-300/[.04] px-3 py-2 text-xs leading-5 text-rose-100/80">
+    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-300" />
+    <span>The <strong>{source}</strong> source is {reason}. This is not a report that there is no
+    activity — it means this workspace could not observe it, so nothing is claimed either way.</span>
+  </div>;
+}
+
+/** True when a named source was not observed on the latest attempt. */
+function sourceMissing(evidence: any, source: string) {
+  const status = evidence?.sources?.[source]?.status;
+  return status === "UNAVAILABLE" || status === "NOT_ATTEMPTED";
 }
 
 export function SideNav({ route, setRoute, draftLive = false }: { route: RouteName; setRoute: (route: RouteName) => void; draftLive?: boolean }) {
@@ -151,6 +194,10 @@ function formatSignalValue(value: number | null, unit: string) {
 }
 
 export function RoutePanel({ route, data, intelligence, askResult, onAsk, asking }: { route: RouteName; data: DashboardData; intelligence: IntelligenceData | null; askResult: AskResult | null; onAsk: (question: string) => void; asking: boolean }) {
+  // Evidence for the latest attempt. Where a source was not observed, its panel
+  // says so instead of rendering an empty state that would read as "nothing
+  // happened".
+  const evidence = (intelligence as any)?.evidence ?? (data as any)?.evidence;
   const myRoster = intelligence?.players.rosters.find((roster) => roster.rosterId === intelligence.players.myRosterId) ?? null;
   const firstRoster = myRoster ?? intelligence?.players.rosters[0] ?? null;
   const myPlayerIds = new Set(myRoster?.playerIds ?? []);
@@ -182,9 +229,11 @@ export function RoutePanel({ route, data, intelligence, askResult, onAsk, asking
       <Metric label="Opponent" value={intelligence.matchup.opponentPoints == null ? "Unknown" : String(intelligence.matchup.opponentPoints)} detail={intelligence.matchup.opponentRosterId == null ? undefined : `Roster ${intelligence.matchup.opponentRosterId}`} />
       <Metric label="Observed differential" value={intelligence.matchup.scoreDifferential == null ? "Unknown" : `${intelligence.matchup.scoreDifferential > 0 ? "+" : ""}${intelligence.matchup.scoreDifferential}`} detail="Not a win probability" accent />
     </div> : null}
-    <div className="border border-white/10">{(intelligence?.matchup.matchups ?? []).length ? (intelligence?.matchup.matchups ?? []).slice(0, 16).map((item, index) => <div key={`${item.rosterId}-${index}`} className={`flex items-center justify-between border-b border-white/[.06] px-3 py-2.5 text-xs ${item.rosterId === intelligence?.matchup.myRosterId ? "bg-cyan-300/[.05]" : ""}`}>
-      <span className="text-slate-300">Roster {item.rosterId} · Matchup {item.matchupId ?? "—"}</span><span className="font-bold text-cyan-200">{item.points ?? "Unknown"} pts</span>
-    </div>) : <CapabilityStrip text={intelligence?.matchup.rationale ?? "No current matchup record is available for this league state."} />}</div>
+    {sourceMissing(evidence, "matchups")
+      ? <SourceUnavailable source="matchups" evidence={evidence} />
+      : <div className="border border-white/10">{(intelligence?.matchup.matchups ?? []).length ? (intelligence?.matchup.matchups ?? []).slice(0, 16).map((item, index) => <div key={`${item.rosterId}-${index}`} className={`flex items-center justify-between border-b border-white/[.06] px-3 py-2.5 text-xs ${item.rosterId === intelligence?.matchup.myRosterId ? "bg-cyan-300/[.05]" : ""}`}>
+        <span className="text-slate-300">Roster {item.rosterId} · Matchup {item.matchupId ?? "—"}</span><span className="font-bold text-cyan-200">{item.points ?? "Unknown"} pts</span>
+      </div>) : <CapabilityStrip text={intelligence?.matchup.rationale ?? "No current matchup record is available for this league state."} />}</div>}
   </div>;
 
   if (route === "Players") return <div className="space-y-3">
@@ -199,18 +248,26 @@ export function RoutePanel({ route, data, intelligence, askResult, onAsk, asking
     </table></div>
   </div>;
 
-  if (route === "Draft") return <div className="space-y-3"><Head title="Draft" detail="The server-owned LIVE DRAFT Ω projection is loading." meta="runtime" /><CapabilityStrip amber={false} text="The authoritative draft runtime continues independently of this screen and will resume from an event cursor if the client transport changes." /></div>;
+  // Corrected: this deployment has NO server-side draft runtime. The recovered
+  // Manus architecture ran an always-on process; here the deterministic engine
+  // runs in this browser tab against a stateless proxy. Claiming otherwise would
+  // tell the operator their draft is being watched when it is not.
+  if (route === "Draft") return <div className="space-y-3"><Head title="Draft" detail="LIVE DRAFT Ω runs in this browser, polling Sleeper directly." meta="browser runtime" /><CapabilityStrip text="Draft observation happens in this tab. If it is closed or the device goes offline, nothing is observing the draft — there is no server-side runtime continuing in the background." /></div>;
 
   if (route === "Waivers") return <div className="space-y-3">
     <Head title="Waivers" detail="Real league waiver activity and FAAB market behavior are calculated from completed Sleeper transactions." meta={intelligence?.waivers.label ?? "transactions"} />
     {intelligence?.waivers.market ? <div className="grid border border-white/10 grid-cols-2 sm:grid-cols-4"><Metric label="Observed bids" value={String(intelligence.waivers.market.sampleSize)} /><Metric label="Median FAAB" value={String(intelligence.waivers.market.medianBid)} accent /><Metric label="Average FAAB" value={String(intelligence.waivers.market.averageBid)} /><Metric label="Observed range" value={`${intelligence.waivers.market.minBid}–${intelligence.waivers.market.maxBid}`} /></div> : null}
     <CapabilityStrip amber={false} text={intelligence?.waivers.rationale ?? "No completed FAAB history is currently stored."} />
-    <div className="border border-white/10"><TransactionRows rows={data.transactions} /></div>
+    {sourceMissing(evidence, "transactions")
+      ? <SourceUnavailable source="transactions" evidence={evidence} />
+      : <div className="border border-white/10"><TransactionRows rows={data.transactions} /></div>}
   </div>;
 
   if (route === "Trades") return <div className="space-y-3">
     <Head title="Trades" detail="Observed trade activity is live now; bilateral player valuation remains blocked until replacement/value evidence is validated." meta={intelligence?.trades.label ?? "provider-limited"} />
-    {(intelligence?.trades.recentTrades ?? []).length ? <div className="border border-white/10">{intelligence!.trades.recentTrades.map((trade) => <div key={trade.transactionId} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-b border-white/[.06] px-3 py-2.5 text-xs"><div><p className="font-semibold text-slate-200">Trade {trade.transactionId}</p><p className="mt-0.5 text-[10px] text-slate-600">{trade.status}</p></div><span className="font-bold text-cyan-200">+{trade.adds.length} / −{trade.drops.length}</span></div>)}</div> : <CapabilityStrip text={intelligence?.trades.rationale ?? "No recent observed trade activity is stored."} />}
+    {sourceMissing(evidence, "transactions")
+      ? <SourceUnavailable source="transactions" evidence={evidence} />
+      : (intelligence?.trades.recentTrades ?? []).length ? <div className="border border-white/10">{intelligence!.trades.recentTrades.map((trade) => <div key={trade.transactionId} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-b border-white/[.06] px-3 py-2.5 text-xs"><div><p className="font-semibold text-slate-200">Trade {trade.transactionId}</p><p className="mt-0.5 text-[10px] text-slate-600">{trade.status}</p></div><span className="font-bold text-cyan-200">+{trade.adds.length} / −{trade.drops.length}</span></div>)}</div> : <CapabilityStrip text={intelligence?.trades.rationale ?? "No recent observed trade activity is stored."} />}
     {intelligence?.trades.recentTrades?.length ? <CapabilityStrip amber={false} text={intelligence.trades.rationale} /> : null}
   </div>;
 

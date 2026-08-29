@@ -9,6 +9,9 @@
 import { buildLeagueIntelligenceContext } from '@b1mu/engine/sleeper-normalize';
 import { projectLeagueIntelligence } from '@b1mu/engine/league-intelligence-core';
 import { selectPrimaryDraft } from '@b1mu/engine/live-draft-projection';
+import {
+  REQUIREMENT, observeSource, rollupEvidence, unwrapObserved,
+} from '@b1mu/engine/source-evidence';
 import { askDraftOmega, askLeagueOmega } from './ask-omega.mjs';
 import { buildDraftSnapshot, semanticIdentity } from './draft-snapshot.mjs';
 
@@ -29,6 +32,97 @@ export class PreferencesMissingError extends Error {
 }
 
 const DEFAULT_SEASON = '2026';
+
+/** Declared source requirements per procedure — completeness rolls up over these. */
+const LEAGUE_SOURCE_SPEC = [
+  { name: 'nflWeek', requirement: REQUIREMENT.REQUIRED },
+  { name: 'rosters', requirement: REQUIREMENT.REQUIRED },
+  { name: 'matchups', requirement: REQUIREMENT.REQUIRED },
+  { name: 'transactions', requirement: REQUIREMENT.OPTIONAL },
+  { name: 'players', requirement: REQUIREMENT.OPTIONAL },
+];
+
+/**
+ * Read the league's week-scoped sources under evidence.
+ *
+ * The week is a dependency: without it, matchups and transactions cannot be
+ * addressed at all, so they are recorded NOT_ATTEMPTED rather than being
+ * queried against a guessed week. This is the whole reason the adapter now
+ * throws instead of returning 1.
+ */
+async function observeLeagueSources(sleeper, leagueId) {
+  const nflWeek = await observeSource('nflWeek', () => sleeper.getNflWeek());
+  const rosters = await observeSource('rosters', () => sleeper.getLeagueRosters(leagueId));
+
+  const week = nflWeek.data;
+  const [matchups, transactions] = week == null
+    ? [observeSource.blocked('matchups', 'nflWeek'), observeSource.blocked('transactions', 'nflWeek')]
+    : await Promise.all([
+      observeSource('matchups', () => sleeper.getLeagueMatchups(leagueId, week)),
+      observeSource('transactions', () => sleeper.getLeagueTransactions(leagueId, week)),
+    ]);
+
+  // The player universe is deliberately not fetched server-side: Sleeper has no
+  // batch-by-id lookup, so enriching identity here would mean pulling several
+  // megabytes on every request. The client serves it from its own cache. That
+  // is a design decision, not a failure, so it must not make every sync PARTIAL.
+  const players = observeSource.outOfScope('players', 'served from the device player cache');
+
+  return { nflWeek, rosters, matchups, transactions, players };
+}
+
+// Freshness is TEMPORAL ONLY and is reported independently of completeness.
+// A partial observation taken one second ago is fresh and incomplete; folding
+// completeness into freshness here is precisely the conflation being fixed, so
+// this procedure always reports LIVE for a just-taken observation and lets
+// `evidence.status` carry completeness on its own.
+const OBSERVED_NOW = 'LIVE';
+
+function syncStatusFor(rollup) {
+  if (rollup.complete) return 'completed';
+  return rollup.status === 'UNAVAILABLE' ? 'failed' : 'partial';
+}
+
+/** The evidence block the UI renders and Ask Ω consults before interpreting nulls. */
+function describeEvidence(rollup, observations) {
+  return {
+    status: rollup.status,
+    complete: rollup.complete,
+    unresolved: rollup.unresolved,
+    degraded: rollup.degraded,
+    sources: Object.fromEntries(observations.map((observation) => [observation.name, {
+      status: observation.status,
+      reasonCode: observation.reasonCode,
+      blockedBy: observation.blockedBy,
+      origin: observation.origin,
+      observedAt: observation.observedAt,
+    }])),
+  };
+}
+
+/**
+ * Resolve which league this workspace is pointed at.
+ *
+ * Never silently switches. The previous `leagues.find(...) ?? leagues[0]`
+ * quietly re-pointed the entire workspace at a different league when the
+ * configured one disappeared, so every downstream projection described a league
+ * the operator never selected.
+ */
+function resolveLeagueSelection(prefs, leagues) {
+  if (!leagues.length) return { status: 'NO_LEAGUES', league: null, configuredLeagueId: prefs.leagueId ?? null };
+
+  if (prefs.leagueId) {
+    const league = leagues.find((candidate) => candidate.league_id === prefs.leagueId);
+    return league
+      ? { status: 'CONFIGURED', league, configuredLeagueId: prefs.leagueId }
+      : { status: 'STALE_SELECTION', league: null, configuredLeagueId: prefs.leagueId };
+  }
+
+  // Automatic selection is only safe when there is no choice to make.
+  return leagues.length === 1
+    ? { status: 'CONFIGURED', league: leagues[0], configuredLeagueId: leagues[0].league_id }
+    : { status: 'SELECTION_REQUIRED', league: null, configuredLeagueId: null };
+}
 
 /**
  * @param {object} deps
@@ -117,24 +211,24 @@ export function createFantasyService(deps) {
       const prefs = requirePrefs();
       const season = prefs.season ?? DEFAULT_SEASON;
       const leagues = await deps.sleeper.getUserLeagues(prefs.sleeperUserId, season);
-      const selected = leagues.find((league) => league.league_id === prefs.leagueId) ?? leagues[0] ?? null;
+      const leagueSelection = resolveLeagueSelection(prefs, leagues);
+      const selected = leagueSelection.league;
 
-      let rosters = [];
-      let matchups = [];
-      let transactions = [];
-      if (selected) {
-        const week = await deps.sleeper.getNflWeek().catch(() => 1);
-        [rosters, matchups, transactions] = await Promise.all([
-          deps.sleeper.getLeagueRosters(selected.league_id).catch(() => []),
-          deps.sleeper.getLeagueMatchups(selected.league_id, week).catch(() => []),
-          deps.sleeper.getLeagueTransactions(selected.league_id, week).catch(() => []),
-        ]);
-      }
+      const attemptedAt = new Date().toISOString();
+      const sources = selected
+        ? await observeLeagueSources(deps.sleeper, selected.league_id)
+        : null;
+      const observations = sources ? Object.values(sources) : [];
+      const rollup = sources
+        ? rollupEvidence(LEAGUE_SOURCE_SPEC, observations)
+        : { status: 'UNAVAILABLE', complete: false, unresolved: [], degraded: [] };
 
       const normalized = buildLeagueIntelligenceContext({
-        sleeperUserId: prefs.sleeperUserId, rosters, matchups, transactions,
+        sleeperUserId: prefs.sleeperUserId,
+        rosters: unwrapObserved(sources?.rosters),
+        matchups: unwrapObserved(sources?.matchups),
+        transactions: unwrapObserved(sources?.transactions),
       });
-      const observedAt = new Date().toISOString();
 
       return {
         preferences: { sleeperUsername: prefs.sleeperUsername, selectedSeason: season },
@@ -143,21 +237,30 @@ export function createFantasyService(deps) {
           name: selected.name,
           season: selected.season,
           status: selected.status,
-          lastSyncedAt: observedAt,
+          // Only a complete observation may claim to be a full sync.
+          lastSyncedAt: rollup.complete ? attemptedAt : null,
         },
         leagues,
+        leagueSelection: leagueSelection.status,
+        configuredLeagueId: leagueSelection.configuredLeagueId ?? null,
         rosterSnapshots: normalized.rosterSnapshots,
         matchups: normalized.matchups,
         transactions: normalized.transactions,
         players: [],
         latestSync: {
-          status: 'completed',
-          completedAt: observedAt,
+          status: syncStatusFor(rollup),
+          attemptedAt,
+          // completedAt is proof of a *full* sync; a partial attempt must never
+          // overwrite it, or the app loses the ability to say when it last
+          // genuinely saw everything.
+          completedAt: rollup.complete ? attemptedAt : null,
           recordsFetched: normalized.rosterSnapshots.length + normalized.matchups.length + normalized.transactions.length,
         },
+        evidence: describeEvidence(rollup, observations),
         sleeperUserId: prefs.sleeperUserId,
-        freshness: 'LIVE',
-        observedAt,
+        // Temporal only. Completeness lives in `evidence`.
+        freshness: OBSERVED_NOW,
+        observedAt: attemptedAt,
       };
     },
 
@@ -167,39 +270,68 @@ export function createFantasyService(deps) {
       return this.dashboard();
     },
 
-    /** Edge / Matchup / Players / Waivers / Trades projections. */
-    async intelligence({ week = null } = {}) {
+    /**
+     * Edge / Matchup / Players / Waivers / Trades projections.
+     *
+     * Consistent with dashboard(): a failed source degrades its own section and
+     * is reported as such. Previously this rejected the whole call on a roster
+     * failure while dashboard() silently swallowed the same failure into `[]` —
+     * two different wrong answers to the same question.
+     */
+    async intelligence() {
       requireSession();
       const prefs = requirePrefs();
-      if (!prefs.leagueId) {
-        const observedAt = new Date().toISOString();
+      const attemptedAt = new Date().toISOString();
+
+      const leagues = await deps.sleeper.getUserLeagues(prefs.sleeperUserId, prefs.season ?? DEFAULT_SEASON);
+      const leagueSelection = resolveLeagueSelection(prefs, leagues);
+
+      // No league is a CONFIGURATION outcome, not a source failure. Conflating
+      // "three leagues await your choice" with "Sleeper is down" would misreport
+      // a state the operator can fix in one click as an outage.
+      if (!leagueSelection.league) {
         return {
           ...projectLeagueIntelligence(buildLeagueIntelligenceContext({ sleeperUserId: prefs.sleeperUserId })),
-          sync: { status: 'completed', lastSyncedAt: observedAt, recordsFetched: 0 },
-          observedAt,
-          unresolved: ['No league is selected for this workspace'],
+          sync: { status: 'partial', attemptedAt, lastSyncedAt: null, recordsFetched: 0 },
+          leagueSelection: leagueSelection.status,
+          configuredLeagueId: leagueSelection.configuredLeagueId,
+          availableLeagues: leagues.map((league) => ({ league_id: league.league_id, name: league.name })),
+          evidence: {
+            status: 'UNAVAILABLE',
+            complete: false,
+            unresolved: [`league selection is ${leagueSelection.status}`],
+            degraded: [],
+            sources: {},
+          },
+          observedAt: attemptedAt,
         };
       }
 
-      const resolvedWeek = week ?? (await deps.sleeper.getNflWeek().catch(() => 1));
-      const [rosters, matchups, transactions] = await Promise.all([
-        deps.sleeper.getLeagueRosters(prefs.leagueId),
-        deps.sleeper.getLeagueMatchups(prefs.leagueId, resolvedWeek).catch(() => []),
-        deps.sleeper.getLeagueTransactions(prefs.leagueId, resolvedWeek).catch(() => []),
-      ]);
+      const sources = await observeLeagueSources(deps.sleeper, leagueSelection.league.league_id);
+      const observations = Object.values(sources);
+      const rollup = rollupEvidence(LEAGUE_SOURCE_SPEC, observations);
 
       const projection = projectLeagueIntelligence(buildLeagueIntelligenceContext({
         sleeperUserId: prefs.sleeperUserId,
-        rosters,
-        matchups,
-        transactions,
+        rosters: unwrapObserved(sources.rosters),
+        matchups: unwrapObserved(sources.matchups),
+        transactions: unwrapObserved(sources.transactions),
       }));
-      const observedAt = new Date().toISOString();
+
       return {
         ...projection,
-        sync: { status: 'completed', lastSyncedAt: observedAt, recordsFetched: rosters.length + matchups.length + transactions.length },
-        week: resolvedWeek,
-        observedAt,
+        sync: {
+          status: syncStatusFor(rollup),
+          attemptedAt,
+          lastSyncedAt: rollup.complete ? attemptedAt : null,
+          recordsFetched: unwrapObserved(sources.rosters).length
+            + unwrapObserved(sources.matchups).length
+            + unwrapObserved(sources.transactions).length,
+        },
+        leagueSelection: leagueSelection.status,
+        week: sources.nflWeek.data,
+        evidence: describeEvidence(rollup, observations),
+        observedAt: attemptedAt,
       };
     },
 

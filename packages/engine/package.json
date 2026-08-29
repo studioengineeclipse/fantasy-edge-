@@ -16,6 +16,7 @@
     "./league-intelligence-core": "./server/fantasy/league-intelligence-core.mjs",
     "./player-view": "./server/fantasy/player-view.mjs",
     "./sleeper-normalize": "./server/fantasy/sleeper-normalize.mjs",
+    "./source-evidence": "./server/fantasy/source-evidence.mjs",
     "./sse-parser": "./client/src/lib/sse-parser.mjs",
     "./live-draft-view-model": "./client/src/lib/live-draft-view-model.mjs",
     "./live-draft-stream-state": "./client/src/lib/live-draft-stream-state.mjs"
