@@ -34,6 +34,9 @@
       ],
       "@/*": [
         "src/*"
+      ],
+      "@/lib/analysis-lease.mjs": [
+        "src/lib/analysis-lease.d.mts"
       ]
     }
   },

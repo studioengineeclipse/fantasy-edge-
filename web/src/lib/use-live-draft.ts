@@ -25,6 +25,11 @@ import {
   identityMatches,
 } from "./draft-observer.mjs";
 import { fetchDraft, fetchDraftPicks, fetchDraftTradedPicks, fetchPlayerUniverse } from "./sleeper-client";
+import {
+  analysisPolicyFingerprint,
+  createIndexedDbLeaseBackend,
+  createLeaseStore,
+} from "@/lib/analysis-lease.mjs";
 
 type SourceHealth = {
   status: "LIVE" | "DEGRADED" | "IN_DOUBT" | "RECOVERING" | "IDLE";
@@ -37,12 +42,18 @@ export function useLiveDraft({
   leagueId,
   enabled,
   askDraftOmega,
+  modelEnabled = false,
+  models = [],
+  egressPolicyVersion = 1,
 }: {
   draftId: string | null;
   sleeperUserId: string | null;
   leagueId: string | null;
   enabled: boolean;
   askDraftOmega: (input: { draftId: string; question: string }) => Promise<any>;
+  modelEnabled?: boolean;
+  models?: string[];
+  egressPolicyVersion?: number;
 }) {
   const [state, setState] = useState<any>(null);
   const [omega, setOmega] = useState<any>(null);
@@ -55,10 +66,16 @@ export function useLiveDraft({
   const omegaInFlight = useRef(false);
   const stoppedRef = useRef(false);
 
-  // The last analysis that reached a terminal result. Autonomous analysis is
-  // fenced on this, not on "did we last try" — otherwise a completed call
-  // immediately re-arms the next poll and an unchanged board churns forever.
-  const lastTerminalAnalysis = useRef<string | null>(null);
+  // Autonomous analysis is fenced on a device-local lease keyed by
+  // workspace + draft + AnalysisIdentity + policy. A plain in-memory "last
+  // analysed" ref would not survive a reload and would not exclude a second
+  // tab, so a completed call could immediately re-arm on the next poll.
+  const leaseStore = useRef<any>(null);
+  if (leaseStore.current === null) {
+    leaseStore.current = createLeaseStore({ backend: createIndexedDbLeaseBackend() });
+  }
+  const policy = analysisPolicyFingerprint({ modelEnabled, models, egressPolicyVersion });
+  const backoffUntil = useRef(0);
 
   const publish = (observer: any, health?: SourceHealth) => {
     setState(observer.state);
@@ -66,18 +83,32 @@ export function useLiveDraft({
   };
 
   const runOmega = useCallback(async (observation: any, observer: any) => {
-    if (omegaInFlight.current || !draftId) return;
+    if (omegaInFlight.current || !draftId || !sleeperUserId) return;
     // No reasoning over a board we cannot stand behind.
     if (!observer.admitsAnalysis()) return;
+    // A transient model failure backs off; it never churns at poll cadence.
+    if (Date.now() < backoffUntil.current) return;
 
     const subject = analysisIdentity(observation);
-    if (!subject || subject === lastTerminalAnalysis.current) return;
+    if (!subject) return;
+
+    const key = {
+      workspace: `${sleeperUserId}:${leagueId ?? "none"}`,
+      draftId,
+      analysisIdentity: subject,
+      policy,
+    };
+
+    // Atomic: acquiring the lease IS the check. Returns null when another tab
+    // holds it or this subject was already terminally analysed.
+    const lease = await leaseStore.current.acquire(key);
+    if (!lease) return;
 
     omegaInFlight.current = true;
     setOmegaRunStatus("RECALCULATING");
     try {
       const result = await askDraftOmega({ draftId, question: "Autonomous material-change analysis" });
-      // Fence on content+evidence identity, not on this tab's version counter.
+      // Fence the answer on content+evidence identity, not a version counter.
       if (identityMatches(result?.identity, observation.identity)
         && identityMatches(observerRef.current?.identity, observation.identity)) {
         setOmega(result);
@@ -85,17 +116,19 @@ export function useLiveDraft({
       } else {
         setOmegaRunStatus("SUPERSEDED");
       }
-      // Terminal either way: this subject has been analysed, so it must not be
-      // re-analysed on the next poll simply because we are still on the clock.
-      lastTerminalAnalysis.current = subject;
+      // Terminal either way: this subject has been analysed. The commit is
+      // refused if a newer lease generation has taken over in the meantime.
+      await leaseStore.current.commit(key, lease, { status: result?.status ?? "DONE" });
     } catch {
       setOmegaRunStatus("ERROR");
-      // Deliberately NOT marked terminal — a transient failure may be retried,
-      // but only on a later tick, never in a tight loop.
+      // Release rather than commit, so a later attempt is allowed — but not
+      // immediately, and never in a tight loop.
+      await leaseStore.current.release(key, lease);
+      backoffUntil.current = Date.now() + 30_000;
     } finally {
       omegaInFlight.current = false;
     }
-  }, [askDraftOmega, draftId]);
+  }, [askDraftOmega, draftId, leagueId, policy, sleeperUserId]);
 
   const schedule = useCallback((observer: any) => {
     if (stoppedRef.current) return;
@@ -133,8 +166,8 @@ export function useLiveDraft({
               status: "LIVE",
               message: "A provider correction was confirmed by two independent readings.",
             });
-            // The corrected board is a different subject; allow re-analysis.
-            lastTerminalAnalysis.current = null;
+            // The corrected board is a different subject, so it keys to a new
+            // lease automatically — nothing to reset.
           } else if (outcome.recovery === "REAFFIRMED") {
             publish(observer, { status: "LIVE" });
           } else {
@@ -169,7 +202,7 @@ export function useLiveDraft({
     });
     observer.setDraftId(draftId);
     observerRef.current = observer;
-    lastTerminalAnalysis.current = null;
+    backoffUntil.current = 0;
 
     void (async () => {
       try {
