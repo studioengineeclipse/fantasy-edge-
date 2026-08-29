@@ -10,7 +10,9 @@ import assert from 'node:assert/strict';
 import { createDraftState } from '../packages/engine/server/fantasy/live-draft-core.mjs';
 import { projectLeagueIntelligence } from '../packages/engine/server/fantasy/league-intelligence-core.mjs';
 import { buildLeagueIntelligenceContext } from '../packages/engine/server/fantasy/sleeper-normalize.mjs';
-import { resolveSleeperTarget } from '../api/_lib/sleeper-allowlist.mjs';
+import { MAX_UPSTREAM_BYTES, resolveSleeperTarget } from '../api/_lib/sleeper-allowlist.mjs';
+import { handleSleeperProxy } from '../api/_lib/sleeper-proxy.mjs';
+import { CANARIES, failingCanaries } from './repo-secret-scan.mjs';
 import { createPrefsCookie, readPrefs, readSession, createSessionCookie } from '../api/_lib/session.mjs';
 import { sha256Hex } from '../packages/hash/src/sha256.mjs';
 import { evidenceFingerprint as engineFingerprint, observeSource, REQUIREMENT, rollupEvidence } from '../packages/engine/server/fantasy/source-evidence.mjs';
@@ -223,6 +225,34 @@ await probe('the legacy private object store is deleted rather than orphaned', (
     createObjectStore: (name) => present.add(name),
   }, 'device_records');
   assert.ok(deleted.includes('private_state'), 'an orphaned private store is a leak');
+});
+
+// 22. The proxy cap is a BYTE cap. Measuring String.length counts UTF-16 code
+//     units, so a body under the cap by .length can be far over it in bytes —
+//     Sleeper payloads carry non-ASCII player names.
+await probe('the proxy size guard measures UTF-8 bytes, not UTF-16 code units', async () => {
+  const body = '中'.repeat(1_400_000);
+  assert.ok(body.length < MAX_UPSTREAM_BYTES, 'under the cap by code units');
+  assert.ok(new TextEncoder().encode(body).byteLength > MAX_UPSTREAM_BYTES, 'over it by bytes');
+  const response = await handleSleeperProxy({
+    request: new Request('https://example.test/api/sleeper/draft/1/picks'),
+    pathname: '/draft/1/picks',
+    search: new URLSearchParams(),
+    getSession: () => ({ user: { id: 'operator' } }),
+    fetchFn: async () => new Response(body),
+  });
+  assert.equal(response.status, 502, 'an oversize payload must be refused, not forwarded');
+});
+
+// 23. The scanner that guards against committed credentials must itself be
+//     provably working: a synthetic secret detected, a real hash left alone.
+//     Verified against the scanner's own shipped canaries rather than a fresh
+//     synthetic secret: a second file carrying a fake credential is a second
+//     place a real one could hide.
+await probe('the repo secret scanner detects a leak without flagging legitimate hashes', () => {
+  assert.deepEqual(failingCanaries(), [], 'the scanner must agree with its own canaries');
+  assert.ok(CANARIES.some((canary) => canary.mustDetect), 'at least one canary must be a real leak');
+  assert.ok(CANARIES.some((canary) => !canary.mustDetect), 'and at least one a legitimate hash');
 });
 
 const undetected = probes.filter((entry) => !entry.detected);

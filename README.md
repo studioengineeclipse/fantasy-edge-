@@ -33,11 +33,17 @@ docs/proof/          verification receipt
 
 ```bash
 npm install
-npm run validate      # typecheck -> build -> tests -> bundle check -> secret scan -> mutation probes
+npm run validate      # typecheck -> build -> tests -> bundle check -> client secret scan
+                      #   -> repository secret scan -> mutation probes
 ```
 
-Writes `docs/proof/DEPLOY_RECEIPT.json`. Read `docs/proof/DEPLOY_RECEIPT.md` for what is proven and
-what is explicitly not.
+Writes `docs/proof/DEPLOY_RECEIPT.json` — the gate verdicts plus the ProgramIdentity of the tree they
+ran against (commit, tree, clean/dirty, Node, npm, lockfile SHA-256). It is **generated, not
+tracked**: a receipt committed next to the code it describes documents a tree that no longer exists.
+`.github/workflows/verify.yml` runs the same command on every pushed commit and keeps the receipt as
+an artifact, so the check result is the exact-commit execution record.
+
+Read `docs/proof/DEPLOY_RECEIPT.md` for what is proven and what is explicitly not.
 
 ## Configure
 

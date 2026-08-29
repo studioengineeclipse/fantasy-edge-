@@ -66,21 +66,49 @@ All run in this environment, on this commit.
 |---|---|
 | Typecheck (4 projects) | **PASS** |
 | Production build | **PASS** |
-| Automated tests | **PASS — 115/115** |
+| Automated tests | **PASS — 237/237** |
 | Bundle check (defect 1 regression) | **PASS** |
-| Client secret scan | **PASS** |
-| Mutation probes | **PASS — 9/9 invariants enforced** |
+| Client secret scan (`web/dist`) | **PASS** |
+| Repository secret scan (`git ls-files`) | **PASS** |
+| Mutation probes | **PASS — 23/23 invariants enforced** |
 
-Of the 115 tests, **48 are the recovered engine suites running byte-identical to the capsule**,
+The exact counts, the gate verdicts and the **ProgramIdentity** of the tree they ran against —
+commit, tree, branch, whether the working tree was clean, Node and npm versions, and the
+`package-lock.json` SHA-256 — are written to `docs/proof/DEPLOY_RECEIPT.json` on every run. That file
+is **generated, not tracked**: a receipt committed alongside the code it describes is a claim about a
+tree that no longer exists by the time anyone reads it. `.github/workflows/verify.yml` runs the same
+`npm ci && npm run validate` on each pushed commit and uploads the receipt as an artifact with
+`if: always()`, so a failing run's receipt — the more useful one — is kept too. **That job's check
+result is the only verification evidence bound to a specific commit by something other than our own
+assertion.**
+
+The two secret scans answer different questions. The client scan asks whether a server-only secret
+reached the browser bundle. The repository scan asks whether a real credential VALUE exists anywhere
+in tracked source, docs, config or workflows — a credential can be absent from `web/dist` and still
+be committed in a README or a proof artifact, and once pushed it is public regardless. Its entropy
+heuristic never fires alone: a finding needs a recognized credential shape, or high entropy assigned
+to a secret-shaped name, with Git SHAs, SHA-256 digests, `sha512-…` integrity hashes and `${VAR}`
+references excluded first. Seven canaries run before every scan — synthetic secrets that MUST be
+detected, legitimate hashes that MUST NOT be — and a scanner that disagrees with its own canaries
+fails the gate, because a scanner that cannot show it still works proves nothing.
+
+Of the tests, **48 are the recovered engine suites running byte-identical to the capsule**,
 after the single documented `node:crypto` → `@b1mu/hash` import swap. That swap is what lets the
 deterministic draft engine run in a browser, and it is guarded by an equivalence suite proving the
 new synchronous SHA-256 matches `node:crypto.createHash('sha256')` across canonical-JSON shapes,
 multibyte UTF-8, and the 55/56/64-byte block-padding boundaries.
 
-The mutation probes deliberately break one invariant each and assert something rejects it:
-forged session signature, prefs-cookie replay into the session slot, unfiltered player universe,
-path traversal, fabricated win probability, semantic-hash insensitivity, stubbed SHA-256, malformed
-provider payloads, and oversized preference identifiers.
+The mutation probes deliberately break one invariant each and assert something rejects it: forged
+session signature, prefs-cookie replay into the session slot, unfiltered player universe, path
+traversal, fabricated win probability, semantic-hash insensitivity, stubbed SHA-256, malformed
+provider payloads, oversized preference identifiers, a failed source presented as an observed empty
+dataset, a dependency-blocked REQUIRED source rolling up complete, evidence-fingerprint drift from
+wall-clock alone, an API key treated as egress authority, manual authority granting autonomous
+egress, a widened egress envelope keeping a prior approval, private identifiers in the outbound
+envelope, a private cache loading before workspace identity is known, a workspace change rendering
+the previous workspace, the draft queue surviving logout, a refused device write reported as
+persisted, the superseded `private_state` store orphaned on upgrade, a UTF-16 length check standing
+in for a byte cap, and a secret scanner that no longer agrees with its own canaries.
 
 ---
 
@@ -91,7 +119,7 @@ These are recorded as `INDETERMINATE`, never as passes.
 | Gate | Why |
 |---|---|
 | Live Sleeper connectivity | The build network refuses `api.sleeper.app` (agent proxy answers `403` to CONNECT). Every Sleeper behavior is tested through injected fetch doubles, exactly as the capsule's own tests are. **No live payload is fabricated.** Resolves only from the deployed function. |
-| Real-browser fidelity | No browser executor here. The eight NAV surfaces are verified structurally — typecheck, build, component contract — not by rendering. |
+| Real-browser fidelity | No browser executor here. The eight NAV surfaces are verified **structurally** — `nav-contract.test.mjs` proves the `RouteName` union has exactly the recovered eight members, that `NAV` renders each once in order, that the two lists cannot drift apart, that a `?route=` value is validated against `NAV` rather than trusted, that `Draft` reaches `LiveDraftOmega` and every other route reaches `RoutePanel`, and that both layouts enumerate `NAV`. That is a contract, **not** a rendering claim; whether they paint correctly in a real browser is unobserved. |
 | iOS PWA backgrounding | Suspend/resume is covered by observer unit tests, not by a real device. |
 | OpenAI transport contract | No key is configured. The deterministic path is proven; the model transport is exercised only against a stub. |
 

@@ -8,9 +8,52 @@
 // silently promoted to a fact.
 
 import { spawnSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 
 const results = [];
+const validationStartedAt = new Date().toISOString();
+
+/** A command whose output is evidence; null when it cannot be observed here. */
+function observe(command, args) {
+  const result = spawnSync(command, args, { encoding: 'utf8' });
+  if (result.status !== 0 || typeof result.stdout !== 'string') return null;
+  const value = result.stdout.trim();
+  return value.length ? value : null;
+}
+
+/**
+ * What was actually verified: the exact source tree, the toolchain that ran the
+ * gates, and the dependency set they resolved against.
+ *
+ * Derived here rather than read from VERCEL_GIT_COMMIT_SHA, which is null
+ * outside a Vercel build — so every local run previously wrote `commit: null`
+ * and the receipt could not be bound to anything. A verdict that cannot name
+ * the tree it verified is not a receipt.
+ */
+async function programIdentity() {
+  const lockfile = await readFile('package-lock.json').catch(() => null);
+  return {
+    commit: observe('git', ['rev-parse', 'HEAD']),
+    tree: observe('git', ['rev-parse', 'HEAD^{tree}']),
+    branch: observe('git', ['rev-parse', '--abbrev-ref', 'HEAD']),
+    // A dirty tree means the gates ran against something no commit describes.
+    workingTreeClean: observe('git', ['status', '--porcelain']) === null,
+    node: process.version,
+    npm: observe('npm', ['--version']),
+    lockfileSha256: lockfile ? createHash('sha256').update(lockfile).digest('hex') : null,
+    // Present only inside GitHub Actions; the run is the execution receipt.
+    ci: process.env.GITHUB_RUN_ID
+      ? {
+          workflow: process.env.GITHUB_WORKFLOW ?? null,
+          runId: process.env.GITHUB_RUN_ID,
+          runAttempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
+          sha: process.env.GITHUB_SHA ?? null,
+          ref: process.env.GITHUB_REF ?? null,
+        }
+      : null,
+  };
+}
 
 function gate(name, command, args) {
   process.stdout.write(`\n=== ${name} ===\n`);
@@ -41,12 +84,14 @@ ok = gate('tests', 'node', [
   'web/src/lib/draft-integrity.test.mjs',
   'web/src/lib/analysis-lease.test.mjs',
   'web/src/lib/device-boundary.test.mjs',
+  'web/src/components/nav-contract.test.mjs',
   'web/src/shared/sync-status.test.mjs',
   'api/_lib/draft-authority.test.mjs',
   'api/_lib/sleeper-adapter.test.mjs',
 ]) && ok;
 ok = gate('bundle-check', 'node', ['scripts/check-bundle.mjs']) && ok;
 ok = gate('secret-scan', 'node', ['scripts/secret-scan.mjs']) && ok;
+ok = gate('repo-secret-scan', 'node', ['scripts/repo-secret-scan.mjs']) && ok;
 ok = gate('mutation-check', 'node', ['scripts/mutation-check.mjs']) && ok;
 
 // Gates that genuinely cannot run in this build environment. Recorded, not
@@ -80,10 +125,19 @@ const indeterminate = [
   },
 ];
 
+const identity = await programIdentity();
+
 const receipt = {
   service: 'b1mu-fantasy-edge',
   generatedAt: new Date().toISOString(),
-  commit: process.env.VERCEL_GIT_COMMIT_SHA ?? null,
+  // Bounds the gate run itself. NOT a claim about the whole CI job, which does
+  // checkout and install outside this window.
+  validationStartedAt,
+  validationFinishedAt: new Date().toISOString(),
+  programIdentity: identity,
+  // Kept for continuity with the Vercel build receipt; `programIdentity.commit`
+  // is the derived value and is populated on every run.
+  commit: identity.commit ?? process.env.VERCEL_GIT_COMMIT_SHA ?? null,
   executed: results,
   notExecuted: indeterminate,
   verdict: ok ? 'LOCAL_GATES_PASS' : 'LOCAL_GATES_FAIL',
@@ -99,6 +153,7 @@ console.log('\n================ VERIFICATION SUMMARY ================');
 for (const entry of results) console.log(`${entry.status.padEnd(14)} ${entry.gate}`);
 for (const entry of indeterminate) console.log(`${entry.status.padEnd(14)} ${entry.gate}`);
 console.log(`\nVerdict: ${receipt.verdict}`);
+console.log(`Tree:    ${identity.commit ?? 'UNKNOWN'}${identity.workingTreeClean ? '' : ' (WORKING TREE DIRTY — this verdict describes no commit)'}`);
 console.log('Wrote docs/proof/DEPLOY_RECEIPT.json');
 
 if (!ok) process.exit(1);

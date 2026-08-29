@@ -72,10 +72,15 @@ export async function handleSleeperProxy({ request, pathname, search, getSession
     return fail('UPSTREAM_TOO_LARGE', 'Sleeper response exceeds the bounded proxy limit', 502);
   }
 
-  const body = await upstream.text();
-  if (body.length > MAX_UPSTREAM_BYTES) {
+  // Read the body ONCE as bytes. `String.length` counts UTF-16 code units, not
+  // bytes: Sleeper payloads carry non-ASCII player names, so a text-length check
+  // lets a body that is comfortably under the cap by `.length` be well over it
+  // in the bytes the platform actually measures. The cap is a byte cap, so it is
+  // measured in bytes.
+  const bytes = new Uint8Array(await upstream.arrayBuffer());
+  if (bytes.byteLength > MAX_UPSTREAM_BYTES) {
     return fail('UPSTREAM_TOO_LARGE', 'Sleeper response exceeds the bounded proxy limit', 502);
   }
 
-  return new Response(body, { status: 200, headers: PRIVATE_HEADERS });
+  return new Response(bytes, { status: 200, headers: PRIVATE_HEADERS });
 }

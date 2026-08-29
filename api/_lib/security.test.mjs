@@ -221,6 +221,41 @@ test('oversize upstream payloads are refused, by header and by body', async () =
   assert.equal((await byBody.json()).error.code, 'UPSTREAM_TOO_LARGE');
 });
 
+test('the size guard measures UTF-8 bytes, not UTF-16 code units', async () => {
+  // `String.length` counts UTF-16 code units. Sleeper payloads carry non-ASCII
+  // player names, so a body well under the cap by `.length` can be well over it
+  // in the bytes the platform actually measures — the guard would pass it
+  // through and the response would fail downstream with an opaque error.
+  const body = '中'.repeat(1_400_000); // 1.4M code units, 4.2M UTF-8 bytes
+  assert.ok(body.length < 4_000_000, 'the probe must be under the cap by code units');
+  assert.ok(new TextEncoder().encode(body).byteLength > 4_000_000, 'and over it by bytes');
+
+  const response = await handleSleeperProxy({
+    request: proxyRequest(),
+    pathname: '/draft/789/picks',
+    search: new URLSearchParams(),
+    getSession: () => ({ user: { id: 'local-operator' } }),
+    fetchFn: async () => new Response(body),
+  });
+  assert.equal(response.status, 502);
+  assert.equal((await response.json()).error.code, 'UPSTREAM_TOO_LARGE');
+});
+
+test('a multi-byte payload under the cap is still passed through intact', async () => {
+  // The guard must not become a mojibake source: the bytes are counted, and the
+  // body is returned byte-for-byte.
+  const payload = JSON.stringify([{ first_name: 'Amon-Ra', last_name: 'St. Brown', note: '中文' }]);
+  const response = await handleSleeperProxy({
+    request: proxyRequest(),
+    pathname: '/draft/789/picks',
+    search: new URLSearchParams(),
+    getSession: () => ({ user: { id: 'local-operator' } }),
+    fetchFn: async () => new Response(payload, { headers: { 'content-type': 'application/json' } }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), [{ first_name: 'Amon-Ra', last_name: 'St. Brown', note: '中文' }]);
+});
+
 test('upstream failures degrade to a typed error, never a fabricated body', async () => {
   const unreachable = await handleSleeperProxy({
     request: proxyRequest(),
