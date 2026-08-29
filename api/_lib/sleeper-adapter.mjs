@@ -82,6 +82,18 @@ export function createSleeperAdapter({ fetchFn = fetch, timeoutMs = 8000 } = {})
     getUserDrafts: (userId, season) => get(`/user/${encodeURIComponent(userId)}/drafts/nfl/${encodeURIComponent(season)}`),
 
     /**
+     * Drafts belonging to one league — the authority source for draft
+     * discovery. Scoping by league (rather than filtering the user's whole
+     * seasonal draft list by convention) is what keeps the Draft tab pointed at
+     * the same league as every other surface.
+     */
+    async getLeagueDrafts(leagueId) {
+      const raw = await get(`/league/${encodeURIComponent(leagueId)}/drafts`);
+      if (!Array.isArray(raw)) throw new TypeError('Sleeper league drafts response must be an array');
+      return raw.filter((draft) => draft && typeof draft === 'object' && typeof draft.draft_id === 'string' && draft.draft_id);
+    },
+
+    /**
      * The current NFL week, or a typed failure.
      *
      * This deliberately has no fallback. It previously ended `? week : 1`,

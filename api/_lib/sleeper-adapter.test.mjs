@@ -88,3 +88,27 @@ test('getUserLeagues drops malformed league rows rather than inventing fields', 
   assert.equal(leagues.length, 1);
   assert.equal(leagues[0].league_id, 'L1');
 });
+
+test('getLeagueDrafts returns only well-formed drafts for the named league', async () => {
+  let path = null;
+  const sleeper = createSleeperAdapter({
+    fetchFn: async (url) => {
+      path = new URL(url).pathname;
+      return jsonResponse([
+        { draft_id: 'd1', league_id: 'L1', status: 'pre_draft' },
+        { league_id: 'L1' },
+        null,
+        'garbage',
+      ]);
+    },
+  });
+  const drafts = await sleeper.getLeagueDrafts('L1');
+  assert.equal(path, '/v1/league/L1/drafts');
+  assert.equal(drafts.length, 1);
+  assert.equal(drafts[0].draft_id, 'd1');
+});
+
+test('getLeagueDrafts rejects a non-array body rather than returning none', async () => {
+  const sleeper = createSleeperAdapter({ fetchFn: async () => jsonResponse({ nope: true }) });
+  await assert.rejects(() => sleeper.getLeagueDrafts('L1'), /must be an array/);
+});

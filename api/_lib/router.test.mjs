@@ -237,12 +237,14 @@ test('exactly one league may be selected automatically', async () => {
 
 test('liveDraft advertises the client-polling transport rather than the SSE runtime', async () => {
   const { service } = harness({
-    prefs: { sleeperUserId: 'u-123', season: '2026' },
-    sleeper: { getUserDrafts: async () => ([{ draft_id: 'd9', status: 'drafting', start_time: 5 }]) },
+    prefs: { sleeperUserId: 'u-123', season: '2026', leagueId: 'L1' },
+    // Draft discovery is league-scoped now, so the stub is getLeagueDrafts.
+    sleeper: { getLeagueDrafts: async () => ([{ draft_id: 'd9', league_id: 'L1', status: 'drafting', start_time: 5 }]) },
   });
   const live = await service.liveDraft();
   assert.equal(live.primaryDraftId, 'd9');
   assert.equal(live.transport, 'CLIENT_POLLING');
+  assert.equal(live.leagueId, 'L1');
 });
 
 test('refreshDraft validates the draft id before reaching Sleeper', async () => {

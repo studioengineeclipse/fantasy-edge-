@@ -19,8 +19,23 @@
 // describing identical Sleeper facts.
 
 import { createDraftState } from '@b1mu/engine/live-draft-core';
-import { selectPrimaryDraft } from '@b1mu/engine/live-draft-projection';
 import { SleeperDraftClient } from '@b1mu/engine/sleeper-draft-client';
+import { REQUIREMENT, observeSource, rollupEvidence } from '@b1mu/engine/source-evidence';
+
+/**
+ * Every one of these is REQUIRED for a *verified* board.
+ *
+ * Traded picks in particular: they participate in semanticHash, so an
+ * unavailable traded-picks read is not epistemically equivalent to an observed
+ * empty one. Player evidence is required too — Ω candidate reasoning is
+ * meaningless without the available-player universe.
+ */
+const DRAFT_SOURCE_SPEC = [
+  { name: 'draft', requirement: REQUIREMENT.REQUIRED },
+  { name: 'picks', requirement: REQUIREMENT.REQUIRED },
+  { name: 'tradedPicks', requirement: REQUIREMENT.REQUIRED },
+  { name: 'players', requirement: REQUIREMENT.REQUIRED },
+];
 
 /** The content identity of a draft observation. */
 export function semanticIdentity(state) {
@@ -42,40 +57,64 @@ export function identityMatches(a, b) {
 /**
  * Rebuild authoritative draft state from Sleeper with no prior local history.
  *
+ * Takes an ALREADY-AUTHORIZED draft. This function used to accept a bare
+ * `draftId` and, with none supplied, discover one from every draft the user had
+ * that season — which meant it could reach outside the caller's validated
+ * workspace envelope. Authority now lives entirely in the router; this builder
+ * only observes what it is handed.
+ *
  * @param {object} input
- * @param {string} input.sleeperUserId  Resolved Sleeper user id (never a client-supplied roster claim)
- * @param {string} [input.draftId]      Specific draft; otherwise the primary draft for the season
- * @param {string} [input.season]
+ * @param {string} input.sleeperUserId  Resolved Sleeper user id (never a client claim)
+ * @param {object} input.draft          Pre-authorized draft record
  * @param {SleeperDraftClient} [input.client]
  */
-export async function buildDraftSnapshot({ sleeperUserId, draftId = null, season = null, client = new SleeperDraftClient() }) {
+export async function buildDraftSnapshot({ sleeperUserId, draft, client = new SleeperDraftClient() }) {
   if (!sleeperUserId) throw new Error('sleeperUserId is required to rebuild draft state');
-
-  let draft = null;
-  if (draftId) {
-    draft = await client.getDraft(draftId);
-  } else {
-    if (!season) throw new Error('season is required when no draftId is supplied');
-    draft = selectPrimaryDraft(await client.getUserDrafts(sleeperUserId, season));
-  }
-  if (!draft) return { draft: null, state: null, identity: null };
+  if (!draft) return { draft: null, state: null, identity: null, evidence: null };
+  if (!draft.draft_id) throw new Error('buildDraftSnapshot requires an authorized draft record');
 
   // Complete picks, not a delta: this rebuild has no prior state to extend.
-  const [picks, tradedPicks] = await Promise.all([
-    client.getDraftPicks(draft.draft_id),
-    client.getDraftTradedPicks(draft.draft_id).catch(() => []),
+  // Draft, picks and traded picks are all authority-critical, so each is
+  // observed under evidence and a failure is never rendered as "none exist" —
+  // traded picks feed semanticHash, so an unavailable read silently treated as
+  // [] would produce a confidently wrong board identity.
+  const [liveDraft, picks, tradedPicks, players] = await Promise.all([
+    observeSource('draft', () => client.getDraft(draft.draft_id)),
+    observeSource('picks', () => client.getDraftPicks(draft.draft_id)),
+    observeSource('tradedPicks', () => client.getDraftTradedPicks(draft.draft_id)),
+    observeSource('players', () => client.getActiveFantasyPlayers()),
   ]);
 
-  const playerMap = await client.getActiveFantasyPlayers();
+  const observations = [liveDraft, picks, tradedPicks, players];
+  const rollup = rollupEvidence(DRAFT_SOURCE_SPEC, observations);
+
+  // Without complete authority-critical evidence there is no verified board to
+  // reason about. Returning a partial one would let Ω recommend a pick from a
+  // board that never existed.
+  if (!rollup.complete) {
+    return {
+      draft: liveDraft.data ?? draft,
+      state: null,
+      identity: null,
+      evidence: { status: rollup.status, complete: false, unresolved: rollup.unresolved, observations },
+      verified: false,
+    };
+  }
 
   const state = createDraftState({
-    draft,
-    picks,
-    tradedPicks,
-    playerMap,
+    draft: liveDraft.data,
+    picks: picks.data,
+    tradedPicks: tradedPicks.data,
+    playerMap: players.data,
     sleeperUserId,
     previousState: null,
   });
 
-  return { draft, state, identity: semanticIdentity(state) };
+  return {
+    draft: liveDraft.data,
+    state,
+    identity: semanticIdentity(state),
+    evidence: { status: rollup.status, complete: true, unresolved: [], observations },
+    verified: true,
+  };
 }

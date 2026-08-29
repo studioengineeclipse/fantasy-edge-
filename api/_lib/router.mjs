@@ -31,6 +31,22 @@ export class PreferencesMissingError extends Error {
   }
 }
 
+/**
+ * Raised when a request names a draft outside the operator's workspace.
+ *
+ * The browser supplies a draftId as a *selector*. It is never authority: the
+ * previous implementation passed it straight through to Sleeper, so any draft
+ * id would be fetched and analysed as though it belonged to this operator —
+ * with "your slot" computed against a draft they may not even be in.
+ */
+export class DraftNotInWorkspaceError extends Error {
+  constructor(draftId, reason = 'is not in this workspace') {
+    super(`Draft ${draftId ?? '(none)'} ${reason}`);
+    this.name = 'DraftNotInWorkspaceError';
+    this.code = 'FORBIDDEN';
+  }
+}
+
 const DEFAULT_SEASON = '2026';
 
 /** Declared source requirements per procedure — completeness rolls up over these. */
@@ -143,6 +159,50 @@ export function createFantasyService(deps) {
     return prefs;
   };
 
+  /**
+   * Establish draft authority for this request, server-side, every time.
+   *
+   * Proves the whole chain before any draft data is fetched:
+   *   session -> immutable Sleeper user id -> current membership in the
+   *   configured league -> that league's draft set.
+   *
+   * League membership is revalidated on each call rather than trusted from the
+   * signed cookie: the cookie proves what the operator chose, not that the
+   * choice is still true.
+   */
+  const resolveDraftAuthority = async () => {
+    const prefs = requirePrefs();
+    const season = prefs.season ?? DEFAULT_SEASON;
+    const leagues = await deps.sleeper.getUserLeagues(prefs.sleeperUserId, season);
+    const selection = resolveLeagueSelection(prefs, leagues);
+
+    if (!selection.league) {
+      throw new DraftNotInWorkspaceError(
+        prefs.leagueId,
+        `cannot be resolved: league selection is ${selection.status}`,
+      );
+    }
+
+    const drafts = await deps.sleeper.getLeagueDrafts(selection.league.league_id);
+    const allowed = (Array.isArray(drafts) ? drafts : []).filter((draft) => draft?.draft_id);
+
+    return {
+      prefs,
+      season,
+      league: selection.league,
+      drafts: allowed,
+      allowedDraftIds: allowed.map((draft) => draft.draft_id),
+    };
+  };
+
+  /** Resolve a client-supplied selector against the authorized set. */
+  const authorizeDraftId = (authority, draftId) => {
+    if (draftId == null) return selectPrimaryDraft(authority.drafts) ?? null;
+    const match = authority.drafts.find((draft) => draft.draft_id === draftId);
+    if (!match) throw new DraftNotInWorkspaceError(draftId);
+    return match;
+  };
+
   return {
     async me() {
       const session = deps.getSession();
@@ -177,9 +237,33 @@ export function createFantasyService(deps) {
 
       const user = await deps.sleeper.getUser(sleeperUsername.trim());
       const leagues = await deps.sleeper.getUserLeagues(user.user_id, String(season));
-      const resolvedLeagueId = leagueId && leagues.some((l) => l.league_id === leagueId)
-        ? leagueId
-        : leagues[0]?.league_id ?? null;
+      const observedAt = new Date().toISOString();
+
+      // An explicit choice that does not exist is an error, not an invitation
+      // to pick something else on the operator's behalf.
+      if (leagueId != null) {
+        if (!leagues.some((league) => league.league_id === leagueId)) {
+          throw new Error(`League ${leagueId} is not available for this Sleeper account and season`);
+        }
+      }
+
+      // With no explicit choice, automatic selection is only safe when there is
+      // no choice to make. Two leagues means the operator must decide which
+      // workspace this device is looking at.
+      let resolvedLeagueId = leagueId;
+      if (resolvedLeagueId == null) {
+        if (leagues.length === 1) {
+          resolvedLeagueId = leagues[0].league_id;
+        } else if (leagues.length > 1) {
+          return {
+            status: 'SELECTION_REQUIRED',
+            sleeperUser: user,
+            leagues,
+            leagueId: null,
+            observedAt,
+          };
+        }
+      }
 
       deps.setPrefs({
         sleeperUsername: user.username ?? sleeperUsername.trim(),
@@ -193,7 +277,7 @@ export function createFantasyService(deps) {
         sleeperUser: user,
         leagues,
         leagueId: resolvedLeagueId,
-        observedAt: new Date().toISOString(),
+        observedAt,
       };
     },
 
@@ -335,14 +419,21 @@ export function createFantasyService(deps) {
       };
     },
 
-    /** Discovery only: the browser owns the live polling loop. */
+    /**
+     * Discovery only: the browser owns the live polling loop.
+     *
+     * Scoped to the configured league. Previously this enumerated every draft
+     * for the Sleeper user and season, so the Draft tab could show a different
+     * league from Ω Home / Matchup / Edge.
+     */
     async liveDraft() {
       requireSession();
-      const prefs = requirePrefs();
-      const drafts = await deps.sleeper.getUserDrafts(prefs.sleeperUserId, prefs.season ?? DEFAULT_SEASON);
-      const primary = selectPrimaryDraft(drafts);
+      const authority = await resolveDraftAuthority();
+      const primary = selectPrimaryDraft(authority.drafts);
       return {
-        drafts,
+        drafts: authority.drafts,
+        allowedDraftIds: authority.allowedDraftIds,
+        leagueId: authority.league.league_id,
         primaryDraftId: primary?.draft_id ?? null,
         status: primary?.status ?? null,
         // The recovered SSE runtime needs an always-on process; this
@@ -355,18 +446,23 @@ export function createFantasyService(deps) {
     /** One-shot authoritative rebuild, for reconcile and cold start. */
     async refreshDraft({ draftId }) {
       requireSession();
-      const prefs = requirePrefs();
       if (typeof draftId !== 'string' || !draftId.trim() || draftId.length > 64) {
         throw new Error('A valid draftId is required');
       }
+      // Authority is established before any draft data is fetched, so an
+      // unauthorized id never reaches Sleeper at all.
+      const authority = await resolveDraftAuthority();
+      const draft = authorizeDraftId(authority, draftId.trim());
+
       const snapshot = await buildDraftSnapshot({
-        sleeperUserId: prefs.sleeperUserId,
-        draftId: draftId.trim(),
+        sleeperUserId: authority.prefs.sleeperUserId,
+        draft,
         client: deps.draftClient,
       });
       return {
         state: snapshot.state,
         identity: snapshot.identity ?? semanticIdentity(snapshot.state),
+        evidence: snapshot.evidence,
         observedAt: new Date().toISOString(),
       };
     },
@@ -385,16 +481,24 @@ export function createFantasyService(deps) {
 
     async askDraftOmega({ draftId, question }) {
       requireSession();
-      const prefs = requirePrefs();
+      // Same authority chain as refreshDraft: the browser's draftId selects
+      // from the authorized set, it does not define it. Without this, a client
+      // could have the server rebuild and reason over any draft on Sleeper.
+      const authority = await resolveDraftAuthority();
+      const draft = authorizeDraftId(
+        authority,
+        typeof draftId === 'string' && draftId.trim() ? draftId.trim() : null,
+      );
+
       const snapshot = await buildDraftSnapshot({
-        sleeperUserId: prefs.sleeperUserId,
-        draftId: typeof draftId === 'string' && draftId.trim() ? draftId.trim() : null,
-        season: prefs.season ?? DEFAULT_SEASON,
+        sleeperUserId: authority.prefs.sleeperUserId,
+        draft,
         client: deps.draftClient,
       });
       return askDraftOmega({
         state: snapshot.state,
         identity: snapshot.identity,
+        evidence: snapshot.evidence,
         question: String(question ?? '').slice(0, 2000),
         apiKey: deps.openaiApiKey ?? '',
         fetchFn: deps.fetchFn,

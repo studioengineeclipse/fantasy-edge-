@@ -9,7 +9,9 @@ import superjson from 'superjson';
 import { z } from 'zod';
 
 import { SleeperDraftClient } from '@b1mu/engine/sleeper-draft-client';
-import { createFantasyService, PreferencesMissingError, UnauthenticatedError } from './router.mjs';
+import {
+  createFantasyService, DraftNotInWorkspaceError, PreferencesMissingError, UnauthenticatedError,
+} from './router.mjs';
 import { createSleeperAdapter } from './sleeper-adapter.mjs';
 import {
   clearPrefsCookie, clearSessionCookie, createPrefsCookie, readPrefs, readSession,
@@ -24,6 +26,9 @@ function rethrow(error) {
   }
   if (error instanceof PreferencesMissingError) {
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message: error.message });
+  }
+  if (error instanceof DraftNotInWorkspaceError) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: error.message });
   }
   throw error;
 }
