@@ -1,0 +1,25 @@
+{
+  "name": "@b1mu/engine",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Recovered B1mu Fantasy Edge deterministic draft + intelligence engine (dependency-free)",
+  "exports": {
+    "./live-draft-core": "./server/fantasy/live-draft-core.mjs",
+    "./live-draft-projection": "./server/fantasy/live-draft-projection.mjs",
+    "./live-draft-runtime": "./server/fantasy/live-draft-runtime.mjs",
+    "./live-draft-coordinator": "./server/fantasy/live-draft-coordinator.mjs",
+    "./sleeper-draft-client": "./server/fantasy/sleeper-draft-client.mjs",
+    "./player-cache-policy": "./server/fantasy/player-cache-policy.mjs",
+    "./latest-analysis-controller": "./server/fantasy/latest-analysis-controller.mjs",
+    "./draft-intelligence": "./server/fantasy/draft-intelligence.mjs",
+    "./league-intelligence-core": "./server/fantasy/league-intelligence-core.mjs",
+    "./player-view": "./server/fantasy/player-view.mjs",
+    "./sleeper-normalize": "./server/fantasy/sleeper-normalize.mjs",
+    "./source-evidence": "./server/fantasy/source-evidence.mjs",
+    "./sse-parser": "./client/src/lib/sse-parser.mjs",
+    "./live-draft-view-model": "./client/src/lib/live-draft-view-model.mjs",
+    "./live-draft-stream-state": "./client/src/lib/live-draft-stream-state.mjs"
+  },
+  "dependencies": { "@b1mu/hash": "1.0.0" }
+}

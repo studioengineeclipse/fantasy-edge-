@@ -1,0 +1,15 @@
+{
+  "sleeper": {
+    "username": "terellWTF",
+    "season": "2026",
+    "league_id": "1384762263692394496",
+    "league_name": "Big Back Legends League",
+    "status_observed": "pre_draft",
+    "note": "Identifiers observed during Fantasy Edge troubleshooting. No Sleeper auth token is required by Sleeper public API."
+  },
+  "live_sites_d1": {
+    "raw_dump_included": false,
+    "reason": "No authorized raw D1 export surface was available in the current packaging session; schema/migrations and historical persistence artifacts are included instead.",
+    "do_not_infer_empty": true
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "b1mu-fantasy-edge",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "B1μ Fantasy Edge Ω — private Sleeper intelligence workspace",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "web"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace @b1mu/web",
+    "typecheck": "node scripts/typecheck.mjs",
+    "test": "node --test packages/*/test/*.test.mjs api/**/*.test.mjs",
+    "secret-scan": "node scripts/secret-scan.mjs",
+    "mutation-check": "node scripts/mutation-check.mjs",
+    "validate": "node scripts/validate.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@trpc/server": "^11.18.0",
+    "superjson": "^2.2.6",
+    "zod": "^3.25.76"
+  }
+}
