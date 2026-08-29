@@ -64,6 +64,7 @@ All run in this environment, on this commit.
 
 | Gate | Result |
 |---|---|
+| Workspace package build | **PASS** |
 | Typecheck (4 projects) | **PASS** |
 | Production build | **PASS** |
 | Automated tests | **PASS — 237/237** |
@@ -71,6 +72,15 @@ All run in this environment, on this commit.
 | Client secret scan (`web/dist`) | **PASS** |
 | Repository secret scan (`git ls-files`) | **PASS** |
 | Mutation probes | **PASS — 23/23 invariants enforced** |
+
+The workspace-package gate exists because the first CI run found the gates were **not reproducible
+from a clean checkout**. `@b1mu/contracts`, `/sleeper` and `/state` publish from `dist/`, which is
+gitignored, and nothing built them — so every green local run had been leaning on a `dist/` left
+behind by an earlier manual build. On a fresh clone the typecheck could not resolve
+`@b1mu/contracts` and three test files failed to load, taking six tests with them. That is precisely
+the class of defect a commit-bound CI gate exists to catch, and it was caught on its first run. The
+fix is verified the only way it can be: by running `npm ci && npm run validate` in a fresh clone of
+the exact SHA.
 
 The exact counts, the gate verdicts and the **ProgramIdentity** of the tree they ran against —
 commit, tree, branch, whether the working tree was clean, Node and npm versions, and the

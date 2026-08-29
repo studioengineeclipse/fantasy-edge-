@@ -33,8 +33,8 @@ docs/proof/          verification receipt
 
 ```bash
 npm install
-npm run validate      # typecheck -> build -> tests -> bundle check -> client secret scan
-                      #   -> repository secret scan -> mutation probes
+npm run validate      # workspace packages -> typecheck -> web build -> tests -> bundle check
+                      #   -> client secret scan -> repository secret scan -> mutation probes
 ```
 
 Writes `docs/proof/DEPLOY_RECEIPT.json` — the gate verdicts plus the ProgramIdentity of the tree they

@@ -64,6 +64,23 @@ function gate(name, command, args) {
 }
 
 let ok = true;
+// FIRST, and before anything that resolves a workspace import.
+//
+// @b1mu/contracts, /sleeper and /state publish from `dist/`, which is
+// gitignored. Nothing built them, so every gate downstream silently depended on
+// a `dist/` left behind by some earlier manual build. On a clean checkout —
+// which is what CI and any new contributor gets — the typecheck could not
+// resolve @b1mu/contracts and three test files failed to load at all, taking
+// six tests with them. A green local run that a fresh clone cannot reproduce is
+// not evidence; this gate is what makes the rest of them mean anything.
+//
+// Order is topological: contracts, then sleeper (which imports it), then state.
+ok = gate('packages', 'npm', [
+  'run', 'build',
+  '--workspace', '@b1mu/contracts',
+  '--workspace', '@b1mu/sleeper',
+  '--workspace', '@b1mu/state',
+]) && ok;
 ok = gate('typecheck', 'node', ['scripts/typecheck.mjs']) && ok;
 ok = gate('build', 'npm', ['run', 'build', '--workspace', '@b1mu/web']) && ok;
 ok = gate('tests', 'node', [
