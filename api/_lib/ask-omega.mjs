@@ -24,6 +24,31 @@ function askResult({ answer, confidence, unresolved, stateTimestamp = null }) {
 }
 
 /**
+ * Read model text without assuming that the first Responses output item is a
+ * message. Reasoning and tool items may precede the assistant message; the raw
+ * HTTP response has no SDK `output_text` helper, so direct-fetch callers must
+ * locate `output_text` content explicitly.
+ */
+function modelResponseText(body) {
+  const chatContent = body?.choices?.[0]?.message?.content;
+  if (typeof chatContent === 'string' && chatContent.trim()) return chatContent;
+
+  if (typeof body?.output_text === 'string' && body.output_text.trim()) {
+    return body.output_text;
+  }
+
+  for (const item of Array.isArray(body?.output) ? body.output : []) {
+    if (item?.type !== 'message' || !Array.isArray(item.content)) continue;
+    const content = item.content
+      .filter((part) => part?.type === 'output_text' && typeof part.text === 'string')
+      .map((part) => part.text)
+      .join('');
+    if (content.trim()) return content;
+  }
+  return null;
+}
+
+/**
  * Deterministic league-wide answer, built only from observed Sleeper state.
  * Used whenever no model key is configured, and as the floor when a model call
  * fails. It never invents a projection, a value, or a forecast.
@@ -135,8 +160,7 @@ export async function askLeagueOmega({
       };
     }
 
-    const content = outcome.body?.choices?.[0]?.message?.content
-      ?? outcome.body?.output?.[0]?.content?.[0]?.text;
+    const content = modelResponseText(outcome.body);
     if (typeof content !== 'string' || !content.trim()) throw new Error('model returned no structured content');
     const parsed = JSON.parse(content);
     if (typeof parsed?.answer !== 'string' || !parsed.answer.trim()) throw new Error('model returned no answer');
@@ -234,8 +258,7 @@ export async function askDraftOmega({
       return { ...base, status: 'AI_UNAVAILABLE', layer2, egress: { transmitted: outcome.transmitted, reason: outcome.reason } };
     }
 
-    const content = outcome.body?.choices?.[0]?.message?.content
-      ?? outcome.body?.output?.[0]?.content?.[0]?.text;
+    const content = modelResponseText(outcome.body);
     const parsed = JSON.parse(String(content ?? '{}'));
 
     // Resolve the alias back to a real player id HERE, on the server, and only

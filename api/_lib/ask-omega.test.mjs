@@ -78,6 +78,33 @@ test('league Ask Omega never sends the key anywhere but OpenAI, and uses the mod
   assert.equal(result.recommendation, null);
 });
 
+test('league Ask Omega skips Responses reasoning items and reads the assistant output text', async () => {
+  const result = await askLeagueOmega({
+    projection: projection(),
+    question: 'Where do I stand?',
+    authority: grantManual(),
+    fetchFn: async () => new Response(JSON.stringify({
+      output: [
+        { id: 'rs_fixture', type: 'reasoning', summary: [] },
+        {
+          id: 'msg_fixture',
+          type: 'message',
+          role: 'assistant',
+          content: [{
+            type: 'output_text',
+            text: JSON.stringify({ answer: 'You lead by 10.', confidence: 'HIGH', unresolved: [] }),
+            annotations: [],
+          }],
+        },
+      ],
+    }), { status: 200 }),
+  });
+
+  assert.equal(result.status, 'MODEL_ANSWERED');
+  assert.equal(result.answer, 'You lead by 10.');
+  assert.equal(result.recommendation, null);
+});
+
 test('a failing model call falls back to deterministic evidence rather than erroring out', async () => {
   for (const fetchFn of [
     async () => new Response('nope', { status: 500 }),
@@ -105,6 +132,42 @@ test('draft Ask Omega is deterministic-only without a key and carries its semant
   assert.deepEqual(result.identity, identity);
   assert.equal(identity.draftId, 'd1');
   assert.equal(typeof identity.semanticHash, 'string');
+});
+
+test('draft Ask Omega skips Responses reasoning items and resolves the returned candidate alias', async () => {
+  const state = draftState();
+  const identity = semanticIdentity(state);
+  const result = await askDraftOmega({
+    state,
+    identity,
+    question: 'Who now?',
+    authority: grantManual(),
+    fetchFn: async () => new Response(JSON.stringify({
+      output: [
+        { id: 'rs_fixture', type: 'reasoning', summary: [] },
+        {
+          id: 'msg_fixture',
+          type: 'message',
+          role: 'assistant',
+          content: [{
+            type: 'output_text',
+            text: JSON.stringify({
+              candidateRef: 'p1',
+              position: 'SUPPORT',
+              reasons: ['Best verified candidate.'],
+              reversalConditions: [],
+              unresolved: [],
+            }),
+            annotations: [],
+          }],
+        },
+      ],
+    }), { status: 200 }),
+  });
+
+  assert.equal(result.status, 'MODEL_ANSWERED');
+  assert.equal(result.recommendation?.playerId, state.candidates[0].playerId);
+  assert.equal(result.layer3.position, 'SUPPORT');
 });
 
 test('draft Ask Omega reports INDETERMINATE when no draft exists, instead of guessing', async () => {
