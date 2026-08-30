@@ -25,7 +25,14 @@
 //      subject as an observed-empty one, even though createDraftState would
 //      accept [] for both.
 
-import { createDraftState, pollIntervalForDraft, reconcileDraftPicks } from '@b1mu/engine/live-draft-core';
+import {
+  DraftPickIntegrityError,
+  createDraftSemanticIdentity,
+  createDraftState,
+  draftPickContentHash,
+  pollIntervalForDraft,
+  reconcileDraftPicks,
+} from '@b1mu/engine/live-draft-core';
 import { shouldRunDeepDraftAnalysis } from '@b1mu/engine/live-draft-projection';
 import { sha256Hex } from '@b1mu/hash';
 
@@ -50,13 +57,7 @@ export class DraftIntegrityConflictError extends Error {
 // -------------------------------------------------------------- identities
 
 export function semanticIdentity(state, workspace = null) {
-  if (!state) return null;
-  return {
-    workspace: workspace ? `${workspace.userId}:${workspace.leagueId}` : null,
-    draftId: state.draftId ?? null,
-    sequence: Number(state.sequence ?? 0),
-    semanticHash: state.semanticHash ?? null,
-  };
+  return createDraftSemanticIdentity(state, workspace);
 }
 
 export function identityMatches(a, b) {
@@ -67,10 +68,44 @@ export function identityMatches(a, b) {
     && a.semanticHash === b.semanticHash;
 }
 
+export function currentOmegaForIdentity(omega, identity) {
+  return omega && identityMatches(omega.identity, identity) ? omega : null;
+}
+
 export function identityKey(identity) {
   return identity
     ? `${identity.workspace ?? 'anon'}:${identity.draftId}:${identity.sequence}:${identity.semanticHash}`
     : null;
+}
+
+/**
+ * Effect-generation fence for React (or any other async publisher).
+ *
+ * The observer's own attempt fence orders reads within one instance. This
+ * fence covers the larger lifecycle boundary: when workspace/draft props
+ * replace that instance, completions from the retired observer lose authority
+ * even if they started before cleanup.
+ */
+export function createObserverPublicationFence() {
+  let generation = 0;
+  let currentObserver = null;
+  return {
+    activate(observer) {
+      currentObserver = observer;
+      return Object.freeze({ generation: (generation += 1), observer });
+    },
+    isCurrent(token) {
+      return Boolean(token)
+        && token.generation === generation
+        && token.observer === currentObserver;
+    },
+    invalidate(token) {
+      if (!this.isCurrent(token)) return false;
+      generation += 1;
+      currentObserver = null;
+      return true;
+    },
+  };
 }
 
 /**
@@ -109,6 +144,7 @@ export function analysisIdentity(observation) {
  */
 export function shouldRequestOmega(state) {
   if (!state) return false;
+  if (state.draftCompleted || state.phase === 'DRAFT_COMPLETE' || state.status === 'complete') return false;
   return shouldRunDeepDraftAnalysis(state.materiality ?? [])
     || Boolean(state.userOnClock)
     || (state.userPicksAway != null && state.userPicksAway <= 3);
@@ -131,7 +167,12 @@ function contentHash(value) {
  * Every call carries its own observationId so two reads are distinguishable
  * evidence rather than the same function invoked twice.
  */
-async function readComplete({ fetchDraft, fetchPicks, fetchTradedPicks, fetchPlayers }, draftId, playerSource) {
+async function readComplete(
+  { fetchDraft, fetchPicks, fetchTradedPicks, fetchPlayers },
+  draftId,
+  playerSource,
+  attemptSeq,
+) {
   const observationId = nextObservationId();
   const sources = {};
 
@@ -167,7 +208,7 @@ async function readComplete({ fetchDraft, fetchPicks, fetchTradedPicks, fetchPla
   ]);
 
   const complete = REQUIRED_SOURCES.every((name) => sources[name]?.status === 'OBSERVED');
-  return { observationId, sources, complete, fingerprint: evidenceFingerprint(sources) };
+  return { attemptSeq, observationId, sources, complete, fingerprint: evidenceFingerprint(sources) };
 }
 
 /**
@@ -177,11 +218,14 @@ async function readComplete({ fetchDraft, fetchPicks, fetchTradedPicks, fetchPla
  *   fetchTradedPicks: (draftId: string) => Promise<any[]>,
  *   fetchPlayers: () => Promise<Record<string, unknown>>,
  *   sleeperUserId: string,
+ *   userRosterId?: number|string|null,
+ *   userRosterStatus?: string|null,
  *   workspace?: { userId: string, leagueId: string | null } | null,
  * }} deps
  */
 export function createDraftObserver({
-  fetchDraft, fetchPicks, fetchTradedPicks, fetchPlayers, sleeperUserId, workspace = null,
+  fetchDraft, fetchPicks, fetchTradedPicks, fetchPlayers, sleeperUserId,
+  userRosterId = null, userRosterStatus = null, workspace = null,
 }) {
   let verifiedState = null;     // last board we are willing to stand behind
   let verifiedPicks = [];
@@ -190,20 +234,29 @@ export function createDraftObserver({
   let disputed = null;
   let lastError = null;
   let lastEvidence = null;
+  let admittedAttemptSeq = 0;
+  let publishedAttemptSeq = 0;
 
   const transport = { fetchDraft, fetchPicks, fetchTradedPicks, fetchPlayers };
+  const canonicalPickOrder = (picks) => [...(Array.isArray(picks) ? picks : [])]
+    .sort((a, b) => Number(a?.pick_no) - Number(b?.pick_no));
 
-  const project = (reading, previousState) => createDraftState({
+  const project = (reading, previousState, expectedDraftId) => createDraftState({
     draft: reading.sources.draft.data,
     picks: reading.sources.picks.data,
     tradedPicks: reading.sources.tradedPicks.data,
     playerMap: reading.sources.players.data,
     sleeperUserId,
+    userRosterId,
+    userRosterStatus,
+    expectedDraftId,
+    expectedLeagueId: workspace?.leagueId ?? null,
     previousState,
   });
 
   const describe = (reading) => ({
     complete: reading.complete,
+    attemptSeq: reading.attemptSeq,
     fingerprint: reading.fingerprint,
     observationId: reading.observationId,
     sources: Object.fromEntries(Object.entries(reading.sources).map(([name, source]) => [name, {
@@ -218,13 +271,19 @@ export function createDraftObserver({
     get lastError() { return lastError; },
     get evidence() { return lastEvidence; },
     get identity() { return semanticIdentity(verifiedState, workspace); },
+    get publishedAttemptSeq() { return publishedAttemptSeq; },
 
     /** No reasoning over a board we cannot stand behind. */
     admitsAnalysis() {
-      return health === DRAFT_HEALTH.LIVE && Boolean(verifiedState);
+      return health === DRAFT_HEALTH.LIVE
+        && Boolean(verifiedState)
+        && !verifiedState.draftCompleted
+        && verifiedState.phase !== 'DRAFT_COMPLETE'
+        && verifiedState.status !== 'complete';
     },
 
     interval() {
+      if (!verifiedState) return health === DRAFT_HEALTH.DEGRADED ? 3000 : 5000;
       return pollIntervalForDraft({
         status: verifiedState?.status,
         userOnClock: verifiedState?.userOnClock,
@@ -236,53 +295,102 @@ export function createDraftObserver({
       const draftId = verifiedState?.draftId ?? this.draftId;
       if (!draftId) throw new Error('draftId is required before observing');
 
-      const reading = await readComplete(transport, draftId, playerSource);
+      // Admission order, not completion time, determines whether an observation
+      // may publish. The sequence is assigned synchronously before any source
+      // await so a slow older read cannot look newer merely by finishing last.
+      const attemptSeq = (admittedAttemptSeq += 1);
+      const reading = await readComplete(transport, draftId, playerSource, attemptSeq);
+
+      if (attemptSeq < publishedAttemptSeq) {
+        return {
+          state: verifiedState,
+          identity: this.identity,
+          evidence: lastEvidence,
+          verified: health === DRAFT_HEALTH.LIVE && Boolean(verifiedState),
+          changed: false,
+          events: [],
+          wantsOmega: false,
+          attemptSeq,
+          superseded: true,
+        };
+      }
+
       lastEvidence = describe(reading);
 
       if (!reading.complete) {
         // Authority-critical evidence is missing. Keep the last verified board
         // and say so; do not synthesize a board from partial reads.
-        health = verifiedState ? DRAFT_HEALTH.DEGRADED : DRAFT_HEALTH.IDLE;
-        lastError = 'incomplete draft evidence';
+        const unavailable = REQUIRED_SOURCES.filter(
+          (name) => reading.sources[name]?.status !== 'OBSERVED',
+        );
+        if (health !== DRAFT_HEALTH.IN_DOUBT && health !== DRAFT_HEALTH.RECOVERING) {
+          health = DRAFT_HEALTH.DEGRADED;
+        }
+        lastError = `draft evidence unavailable: ${unavailable.join(', ')}`;
+        publishedAttemptSeq = attemptSeq;
         return {
           state: verifiedState, identity: this.identity, evidence: lastEvidence,
           verified: false, changed: false, events: [], wantsOmega: false,
+          attemptSeq, superseded: false,
         };
       }
 
       if (playerSource === null) playerSource = reading.sources.players;
 
+      // Once a contradiction has opened the recovery gate, an ordinary poll
+      // cannot close it with one agreeable reading. Route the caller back
+      // through confirmReplacement(), which requires two independent complete
+      // reads and publishes their evidence together.
+      if (health === DRAFT_HEALTH.IN_DOUBT && disputed) {
+        publishedAttemptSeq = attemptSeq;
+        throw new DraftIntegrityConflictError(
+          'Draft recovery requires two independent confirmation reads',
+          { disputed },
+        );
+      }
+
       let reconciliation = null;
-      if (reconcile && verifiedState) {
-        try {
+      let next;
+      try {
+        // Project first so cold starts cross the same strict pick-integrity
+        // boundary as incremental reads. Nothing is committed until both the
+        // full projection and prior-prefix reconciliation have succeeded.
+        next = project(reading, reconcile ? verifiedState : null, draftId);
+        if (reconcile && verifiedState) {
           reconciliation = reconcileDraftPicks(verifiedPicks, reading.sources.picks.data, {
             draftId,
             baseStateVersion: verifiedState.stateVersion,
             preStateHash: verifiedState.stateHash,
           });
-        } catch (error) {
+        }
+      } catch (error) {
+        if (error instanceof DraftPickIntegrityError || error?.code === 'DRAFT_PICK_INTEGRITY'
+            || reconcile) {
           // Detected, and NOT adopted. The disputed read is recorded for
           // confirmation; the verified board stays on screen.
           health = DRAFT_HEALTH.IN_DOUBT;
+          publishedAttemptSeq = attemptSeq;
           disputed = {
-            sequence: verifiedState.sequence,
+            sequence: verifiedState?.sequence ?? 0,
             reason: error.message,
             previousVerifiedIdentity: semanticIdentity(verifiedState, workspace),
-            disputedPicks: reading.sources.picks.data,
+            disputedPicks: canonicalPickOrder(reading.sources.picks.data),
             observationId: reading.observationId,
+            attemptSeq,
           };
           throw new DraftIntegrityConflictError(error.message, { disputed });
         }
+        throw error;
       }
 
       const previousIdentity = semanticIdentity(verifiedState, workspace);
-      const next = project(reading, reconcile ? verifiedState : null);
 
       verifiedState = next;
-      verifiedPicks = reading.sources.picks.data;
+      verifiedPicks = canonicalPickOrder(reading.sources.picks.data);
       health = DRAFT_HEALTH.LIVE;
       disputed = null;
       lastError = null;
+      publishedAttemptSeq = attemptSeq;
 
       const identity = semanticIdentity(next, workspace);
       return {
@@ -295,6 +403,8 @@ export function createDraftObserver({
         // rather than dropped: they are the audit trail of what changed.
         events: reconciliation?.events ?? [],
         wantsOmega: shouldRequestOmega(next),
+        attemptSeq,
+        superseded: false,
       };
     },
 
@@ -322,73 +432,93 @@ export function createDraftObserver({
       health = DRAFT_HEALTH.RECOVERING;
       const draftId = verifiedState?.draftId ?? this.draftId;
 
-      const first = await readComplete(transport, draftId, playerSource);
-      const second = await readComplete(transport, draftId, playerSource);
+      const firstAttemptSeq = (admittedAttemptSeq += 1);
+      const first = await readComplete(transport, draftId, playerSource, firstAttemptSeq);
+      const secondAttemptSeq = (admittedAttemptSeq += 1);
+      const second = await readComplete(transport, draftId, playerSource, secondAttemptSeq);
 
-      if (!first.complete || !second.complete) {
-        health = DRAFT_HEALTH.IN_DOUBT;
-        return { recovery: 'UNRESOLVED', event: null };
+      if (secondAttemptSeq < publishedAttemptSeq) {
+        return { recovery: 'SUPERSEDED', event: null, attemptSeq: secondAttemptSeq };
       }
 
-      const a = first.sources.picks.data;
-      const b = second.sources.picks.data;
-      const prefixLength = Math.min(a.length, b.length);
-      const prefixOf = (picks) => picks.slice(0, prefixLength)
-        .map((entry) => `${entry.pick_no}:${entry.player_id}`).join('|');
+      const unresolved = (reason) => {
+        health = DRAFT_HEALTH.IN_DOUBT;
+        lastEvidence = describe(second);
+        lastError = reason;
+        publishedAttemptSeq = secondAttemptSeq;
+        return { recovery: 'UNRESOLVED', event: null, reason };
+      };
+
+      if (!first.complete || !second.complete) {
+        return unresolved('confirmation evidence is incomplete');
+      }
+
+      const samePickPrefix = (prefix, candidate) => prefix.every(
+        (entry, index) => draftPickContentHash(entry) === draftPickContentHash(candidate[index]),
+      );
+      const prefixIdentity = (picks, length = picks.length) => sha256Hex(
+        JSON.stringify(canonicalPickOrder(picks).slice(0, length).map(draftPickContentHash)),
+      );
+
+      let confirmedState;
+      try {
+        // Both reads cross the full grain/range/contiguity boundary. The second
+        // state is projected against the last verified state so recovery can
+        // never rewind the published stateVersion.
+        project(first, verifiedState, draftId);
+        confirmedState = project(second, verifiedState, draftId);
+      } catch (error) {
+        return unresolved(error instanceof Error ? error.message : String(error));
+      }
+
+      // Provider array order is not draft authority. Both snapshots passed the
+      // strict pick_no validator above, so compare their canonical sequences.
+      const a = canonicalPickOrder(first.sources.picks.data);
+      const b = canonicalPickOrder(second.sources.picks.data);
 
       // The later read must extend the earlier one, not contradict it.
-      if (b.length < a.length || prefixOf(a) !== prefixOf(b)) {
-        health = DRAFT_HEALTH.IN_DOUBT;
-        return { recovery: 'UNRESOLVED', event: null };
+      // It also cannot delete an already verified pick: provider correction is
+      // permitted, provider history regression is not.
+      if (b.length < a.length || b.length < verifiedPicks.length || !samePickPrefix(a, b)) {
+        return unresolved('confirmation reads do not prove one monotonic history');
       }
 
       const attemptOf = (reading) => ({
+        attemptSeq: reading.attemptSeq,
         observationId: reading.observationId,
         fingerprint: reading.fingerprint,
         observedAt: new Date().toISOString(),
         pickCount: reading.sources.picks.data.length,
       });
 
-      const previousPrefix = verifiedPicks.slice(0, prefixLength)
-        .map((entry) => `${entry.pick_no}:${entry.player_id}`).join('|');
-      const reaffirmed = previousPrefix === prefixOf(b);
-
       const previousVerifiedIdentity = semanticIdentity(verifiedState, workspace);
-      const corrected = project(second, null);
-
-      if (reaffirmed) {
-        // Both confirmations reproduce what we already held: the disputed read
-        // was the anomaly. Restore LIVE without replacing anything.
-        health = DRAFT_HEALTH.LIVE;
-        disputed = null;
-        return {
-          recovery: 'REAFFIRMED',
-          event: {
-            previousVerifiedIdentity,
-            disputedPrefix: disputed?.reason ?? null,
-            confirmationAttempt1: attemptOf(first),
-            confirmationAttempt2: attemptOf(second),
-          },
-        };
-      }
+      const disputedReason = disputed.reason;
+      const disputedPrefix = prefixIdentity(disputed.disputedPicks ?? []);
+      const reaffirmed = samePickPrefix(verifiedPicks, b);
+      const recovery = reaffirmed ? 'REAFFIRMED' : 'CONFIRMED_PROVIDER_CORRECTION';
 
       const event = {
-        recoveryReason: 'CONFIRMED_PROVIDER_CORRECTION',
+        recoveryReason: recovery,
         previousVerifiedIdentity,
-        disputedPrefix: prefixOf(b),
+        disputeReason: disputedReason,
+        disputedPrefix,
         confirmationAttempt1: attemptOf(first),
         confirmationAttempt2: attemptOf(second),
-        correctedPrefixIdentity: sha256Hex(prefixOf(b)),
-        latestContentIdentity: semanticIdentity(corrected, workspace),
+        confirmedPrefixIdentity: prefixIdentity(b),
+        latestContentIdentity: semanticIdentity(confirmedState, workspace),
       };
 
-      verifiedState = corrected;
+      // Reaffirmation still publishes the second reading: it may contain picks
+      // that arrived while the original prefix was being confirmed.
+      verifiedState = confirmedState;
       verifiedPicks = b;
       lastEvidence = describe(second);
       health = DRAFT_HEALTH.LIVE;
       disputed = null;
+      lastError = null;
+      publishedAttemptSeq = secondAttemptSeq;
 
-      return { recovery: 'CONFIRMED_PROVIDER_CORRECTION', event };
+      return { recovery, event };
     },
 
     /** Transport failure: keep the last good board, mark it degraded. */

@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createFantasyService, PreferencesMissingError } from './router.mjs';
+import {
+  identityMatches as browserIdentityMatches,
+  semanticIdentity as browserSemanticIdentity,
+} from '../../web/src/lib/draft-observer.mjs';
 
 const SLEEPER_USER = { user_id: 'u-123', username: 'terellwtf', display_name: 'T', avatar: null };
 const league = (id, name) => ({
@@ -65,6 +69,138 @@ test('a draft from another league is never selected for this workspace', async (
   assert.equal(live.primaryDraftId, 'draft-mine');
   assert.ok(live.allowedDraftIds.includes('draft-mine'));
   assert.ok(!live.allowedDraftIds.includes('draft-other'));
+});
+
+test('liveDraft resolves the immutable user roster for downstream slot evidence', async () => {
+  const { service } = harness({
+    sleeper: {
+      getLeagueRosters: async () => [
+        { roster_id: 10, owner_id: 'u-123', co_owners: null, players: [], starters: [] },
+        { roster_id: 11, owner_id: 'someone-else', co_owners: [], players: [], starters: [] },
+      ],
+    },
+  });
+
+  const live = await service.liveDraft();
+  assert.equal(live.userRosterId, 10);
+});
+
+test('server draft snapshots classify mapping-only user slots as provisional', async () => {
+  const detail = {
+    ...MINE,
+    draft_order: null,
+    slot_to_roster_id: Object.fromEntries(Array.from({ length: 12 }, (_, index) => [String(index + 1), index + 1])),
+  };
+  const { service } = harness({
+    sleeper: {
+      getLeagueRosters: async () => [
+        { roster_id: 10, owner_id: 'u-123', co_owners: [], players: [], starters: [] },
+      ],
+    },
+    draftClient: { getDraft: async () => detail },
+  });
+
+  const refreshed = await service.refreshDraft({ draftId: 'draft-mine' });
+  assert.equal(refreshed.state.userDraftSlot, 10);
+  assert.equal(refreshed.state.myRosterId, 10);
+  assert.equal(refreshed.state.slotEvidenceState, 'PROVISIONAL');
+});
+
+test('server and browser bind the same draft facts to one workspace identity', async () => {
+  const detail = {
+    ...MINE,
+    draft_order: null,
+    slot_to_roster_id: { '10': 10 },
+  };
+  const { service } = harness({
+    sleeper: {
+      getLeagueRosters: async () => [
+        { roster_id: 10, owner_id: 'u-123', co_owners: [], players: [], starters: [] },
+      ],
+    },
+    draftClient: { getDraft: async () => detail },
+  });
+
+  const refreshed = await service.refreshDraft({ draftId: 'draft-mine' });
+  const browserIdentity = browserSemanticIdentity(refreshed.state, {
+    userId: 'u-123',
+    leagueId: 'L1',
+  });
+
+  assert.deepEqual(refreshed.identity, browserIdentity);
+  assert.equal(browserIdentityMatches(refreshed.identity, browserIdentity), true);
+});
+
+test('multiple concrete owner and co-owner rosters remain an authority conflict', async () => {
+  const detail = {
+    ...MINE,
+    draft_order: { 'u-123': 1 },
+    slot_to_roster_id: { '1': 10, '2': 11 },
+  };
+  const { service } = harness({
+    sleeper: {
+      getLeagueRosters: async () => [
+        { roster_id: 10, owner_id: 'u-123', co_owners: [], players: [], starters: [] },
+        { roster_id: 11, owner_id: 'someone-else', co_owners: ['u-123'], players: [], starters: [] },
+      ],
+    },
+    draftClient: { getDraft: async () => detail },
+  });
+
+  const live = await service.liveDraft();
+  assert.equal(live.userRosterId, null);
+  assert.equal(live.userRosterStatus, 'AMBIGUOUS');
+
+  const refreshed = await service.refreshDraft({ draftId: 'draft-mine' });
+  assert.equal(refreshed.state.slotEvidenceState, 'CONFLICTED');
+  assert.equal(refreshed.state.userDraftSlot, null);
+  assert.equal(refreshed.state.myRosterId, null);
+  assert.equal(refreshed.state.userOnClock, false);
+  assert.equal(refreshed.state.userPicksAway, null);
+});
+
+test('server cold-start integrity failure returns IN_DOUBT with no verified state', async () => {
+  const detail = {
+    ...MINE,
+    draft_order: null,
+    slot_to_roster_id: { '10': 10 },
+  };
+  const malformedPicks = [{
+    draft_id: 'draft-mine', pick_no: 2, round: 1, draft_slot: 2,
+    roster_id: 2, player_id: 'p2', picked_by: 'u2', metadata: { position: 'RB' },
+  }];
+  const { service } = harness({
+    sleeper: {
+      getLeagueRosters: async () => [
+        { roster_id: 10, owner_id: 'u-123', co_owners: [], players: [], starters: [] },
+      ],
+    },
+    draftClient: {
+      getDraft: async () => detail,
+      getDraftPicks: async () => malformedPicks,
+    },
+  });
+
+  const refreshed = await service.refreshDraft({ draftId: 'draft-mine' });
+  assert.equal(refreshed.state, null);
+  assert.equal(refreshed.identity, null);
+  assert.equal(refreshed.evidence.status, 'IN_DOUBT');
+  assert.equal(refreshed.evidence.complete, false);
+  assert.equal(refreshed.evidence.unresolved[0].source, 'picks');
+});
+
+test('server snapshot rejects a fetched draft that silently changes the authorized identity', async () => {
+  const foreign = { ...MINE, draft_id: 'foreign-draft' };
+  const { service } = harness({
+    draftClient: { getDraft: async () => foreign },
+  });
+
+  const refreshed = await service.refreshDraft({ draftId: 'draft-mine' });
+  assert.equal(refreshed.state, null);
+  assert.equal(refreshed.identity, null);
+  assert.equal(refreshed.evidence.status, 'IN_DOUBT');
+  assert.equal(refreshed.evidence.complete, false);
+  assert.equal(refreshed.evidence.unresolved[0].source, 'draft');
 });
 
 // ------------------------------------------- client draftId is not authority

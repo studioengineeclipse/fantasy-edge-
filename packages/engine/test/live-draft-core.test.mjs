@@ -47,6 +47,7 @@ test('createDraftState derives the next on-clock slot and user distance in a sna
     tradedPicks: [],
     playerMap,
     sleeperUserId: 'userA',
+    userRosterId: 22,
     previousState: null,
   });
   assert.equal(state.currentPickNo, 2);
@@ -56,6 +57,245 @@ test('createDraftState derives the next on-clock slot and user distance in a sna
   assert.equal(state.phase, 'USER_ON_CLOCK');
 });
 
+test('cold-start state rejects a missing pick number instead of advancing by array length', () => {
+  assert.throws(
+    () => createDraftState({
+      draft,
+      picks: [pick(1, 'p1', 1, 11, 'RB'), pick(3, 'p2', 3, 33, 'WR')],
+      tradedPicks: [],
+      playerMap,
+      sleeperUserId: 'userA',
+      previousState: null,
+    }),
+    (error) => error?.code === 'DRAFT_PICK_INTEGRITY'
+      && error?.details?.kind === 'GAP'
+      && error?.details?.expected === 2,
+  );
+});
+
+test('cold-start state rejects a duplicate pick number instead of double-counting progress', () => {
+  assert.throws(
+    () => createDraftState({
+      draft,
+      picks: [pick(1, 'p1', 1, 11, 'RB'), pick(1, 'p2', 1, 11, 'WR')],
+      tradedPicks: [],
+      playerMap,
+      sleeperUserId: 'userA',
+      previousState: null,
+    }),
+    (error) => error?.code === 'DRAFT_PICK_INTEGRITY'
+      && error?.details?.kind === 'DUPLICATE'
+      && error?.details?.pickNo === 1,
+  );
+});
+
+test('cold-start state rejects pick numbers outside the declared draft range', () => {
+  assert.throws(
+    () => createDraftState({
+      draft,
+      picks: [pick(17, 'p1', 1, 11, 'RB')],
+      tradedPicks: [],
+      playerMap,
+      sleeperUserId: 'userA',
+      previousState: null,
+    }),
+    (error) => error?.code === 'DRAFT_PICK_INTEGRITY'
+      && error?.details?.kind === 'OUT_OF_RANGE'
+      && error?.details?.pickNo === 17,
+  );
+});
+
+test('cold-start state rejects a pick without a usable player identity', () => {
+  assert.throws(
+    () => createDraftState({
+      draft,
+      picks: [{ ...pick(1, 'p1', 1, 11, 'RB'), player_id: null }],
+      tradedPicks: [], playerMap, sleeperUserId: 'userA', previousState: null,
+    }),
+    (error) => error?.code === 'DRAFT_PICK_INTEGRITY'
+      && error?.details?.kind === 'INVALID_PLAYER',
+  );
+});
+
+test('cold-start state rejects a pick attributed to another draft', () => {
+  assert.throws(
+    () => createDraftState({
+      draft,
+      picks: [{ ...pick(1, 'p1', 1, 11, 'RB'), draft_id: 'foreign-draft' }],
+      tradedPicks: [], playerMap, sleeperUserId: 'userA', previousState: null,
+    }),
+    (error) => error?.code === 'DRAFT_PICK_INTEGRITY'
+      && error?.details?.kind === 'DRAFT_MISMATCH',
+  );
+});
+
+test('cold-start state rejects drafting the same player more than once', () => {
+  assert.throws(
+    () => createDraftState({
+      draft,
+      picks: [pick(1, 'p1', 1, 11, 'RB'), pick(2, 'p1', 2, 22, 'RB')],
+      tradedPicks: [], playerMap, sleeperUserId: 'userA', previousState: null,
+    }),
+    (error) => error?.code === 'DRAFT_PICK_INTEGRITY'
+      && error?.details?.kind === 'DUPLICATE_PLAYER'
+      && error?.details?.playerId === 'p1',
+  );
+});
+
+test('a full contiguous draft stops at the declared final round', () => {
+  const fullPicks = Array.from({ length: 16 }, (_, index) => {
+    const no = index + 1;
+    const slot = no <= 4 ? no : ((no - 1) % 4) + 1;
+    return pick(no, `selected-${no}`, slot, slot * 11, 'RB');
+  });
+  const state = createDraftState({
+    draft,
+    picks: fullPicks,
+    tradedPicks: [],
+    playerMap,
+    sleeperUserId: 'userA',
+    previousState: null,
+  });
+
+  assert.equal(state.currentPickNo, 17);
+  assert.equal(state.currentRound, 4);
+  assert.equal(state.draftCompleted, true);
+  assert.equal(state.phase, 'DRAFT_COMPLETE');
+});
+
+test('authoritative completed status suppresses clock claims even with an incomplete pick count', () => {
+  const state = createDraftState({
+    draft: { ...draft, status: 'complete' },
+    picks: [pick(1, 'p1', 1, 11, 'RB')],
+    tradedPicks: [],
+    playerMap,
+    sleeperUserId: 'userA',
+    userRosterId: 22,
+    previousState: null,
+  });
+
+  assert.equal(state.draftCompleted, true);
+  assert.equal(state.phase, 'DRAFT_COMPLETE');
+  assert.equal(state.onClockDraftSlot, null);
+  assert.equal(state.userOnClock, false);
+  assert.equal(state.userPicksAway, null);
+});
+
+test('a slot mapping tied to the observed user roster is provisional without draft_order', () => {
+  const state = createDraftState({
+    draft: { ...draft, draft_order: null },
+    picks: [],
+    tradedPicks: [],
+    playerMap,
+    sleeperUserId: 'userA',
+    userRosterId: 22,
+    previousState: null,
+  });
+
+  assert.equal(state.userDraftSlot, 2);
+  assert.equal(state.myRosterId, 22);
+  assert.equal(state.slotEvidenceState, 'PROVISIONAL');
+  assert.equal(state.userOnClock, false);
+  assert.equal(state.userPicksAway, 1);
+});
+
+test('a slot mapping without a resolved user roster stays mapping-observed and makes no clock claim', () => {
+  const state = createDraftState({
+    draft: { ...draft, draft_order: null },
+    picks: [],
+    tradedPicks: [],
+    playerMap,
+    sleeperUserId: 'userA',
+    userRosterId: null,
+    previousState: null,
+  });
+
+  assert.equal(state.userDraftSlot, null);
+  assert.equal(state.slotEvidenceState, 'MAPPING_OBSERVED');
+  assert.equal(state.userOnClock, false);
+  assert.equal(state.userPicksAway, null);
+});
+
+test('missing roster evidence stays null and cannot fabricate roster needs', () => {
+  const state = createDraftState({
+    draft: { ...draft, draft_order: null },
+    picks: [],
+    tradedPicks: [],
+    playerMap,
+    sleeperUserId: 'userA',
+    userRosterId: null,
+    previousState: null,
+  });
+
+  assert.equal(state.myRosterId, null);
+  assert.ok(state.candidates.length > 0);
+  assert.ok(state.candidates.every((candidate) => candidate.needTier === 'DEPTH'));
+});
+
+test('an invalid roster identifier cannot become a roster authority', () => {
+  const state = createDraftState({
+    draft: { ...draft, draft_order: null },
+    picks: [],
+    tradedPicks: [],
+    playerMap,
+    sleeperUserId: 'userA',
+    userRosterId: 0,
+    previousState: null,
+  });
+
+  assert.equal(state.myRosterId, null);
+  assert.equal(state.userDraftSlot, null);
+  assert.notEqual(state.slotEvidenceState, 'PROVISIONAL');
+});
+
+test('draft_order and roster mapping agreement corroborate the same slot', () => {
+  const state = createDraftState({
+    draft,
+    picks: [],
+    tradedPicks: [],
+    playerMap,
+    sleeperUserId: 'userA',
+    userRosterId: 22,
+    previousState: null,
+  });
+
+  assert.equal(state.userDraftSlot, 2);
+  assert.equal(state.slotEvidenceState, 'CORROBORATED');
+});
+
+test('incompatible concrete slot claims are conflicted and suppress on-clock math', () => {
+  const state = createDraftState({
+    draft: { ...draft, draft_order: { userA: 1 } },
+    picks: [],
+    tradedPicks: [],
+    playerMap,
+    sleeperUserId: 'userA',
+    userRosterId: 22,
+    previousState: null,
+  });
+
+  assert.equal(state.slotEvidenceState, 'CONFLICTED');
+  assert.equal(state.userDraftSlot, null);
+  assert.equal(state.userOnClock, false);
+  assert.equal(state.userPicksAway, null);
+});
+
+test('slot evidence changes semantic identity even when the numeric slot stays the same', () => {
+  const mappingOnly = createDraftState({
+    draft: { ...draft, draft_order: null },
+    picks: [], tradedPicks: [], playerMap, sleeperUserId: 'userA', userRosterId: 22, previousState: null,
+  });
+  const corroborated = createDraftState({
+    draft,
+    picks: [], tradedPicks: [], playerMap, sleeperUserId: 'userA', userRosterId: 22, previousState: null,
+  });
+
+  assert.equal(mappingOnly.userDraftSlot, 2);
+  assert.equal(corroborated.userDraftSlot, 2);
+  assert.notEqual(mappingOnly.slotEvidenceState, corroborated.slotEvidenceState);
+  assert.notEqual(mappingOnly.semanticHash, corroborated.semanticHash);
+});
+
 test('candidate board removes drafted players and prioritizes an unfilled required position before Sleeper search rank', () => {
   const state = createDraftState({
     draft,
@@ -63,6 +303,7 @@ test('candidate board removes drafted players and prioritizes an unfilled requir
     tradedPicks: [],
     playerMap,
     sleeperUserId: 'userA',
+    userRosterId: 22,
     previousState: null,
   });
   assert.equal(state.candidates.some((candidate) => candidate.playerId === 'p3'), false);
@@ -80,6 +321,18 @@ test('reconcileDraftPicks emits contiguous new events, is idempotent, and reject
   assert.equal(reconcileDraftPicks(second, second, { draftId: 'draft-1', baseStateVersion: 8, preStateHash: 'def' }).events.length, 0);
   const conflict = [pick(1, 'p4', 1, 11, 'TE')];
   assert.throws(() => reconcileDraftPicks(first, conflict, { draftId: 'draft-1', baseStateVersion: 7, preStateHash: 'abc' }), /conflicting content/i);
+});
+
+test('reconciliation treats consequential pick metadata changes as a provider correction', () => {
+  const original = pick(1, 'p1', 1, 11, 'RB');
+  const changed = { ...original, metadata: { ...original.metadata, position: 'WR', team: 'NYJ' } };
+
+  assert.throws(
+    () => reconcileDraftPicks([original], [changed], {
+      draftId: 'draft-1', baseStateVersion: 1, preStateHash: 'before',
+    }),
+    /conflicting content/i,
+  );
 });
 
 test('resumeDraftStream returns deltas for a contiguous cursor and a snapshot when cursor integrity cannot be proven', () => {

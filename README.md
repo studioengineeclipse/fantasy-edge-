@@ -14,6 +14,25 @@ Eight surfaces over live Sleeper state — Ω Home, Edge, Matchup, Players, **Dr
 Ask Ω — with a deterministic Live Draft Ω engine that runs in the browser, and an Ask Ω layer that
 degrades to observed-evidence-only when no model key is configured.
 
+### Draft-Day R1 integrity
+
+The Draft surface treats Sleeper picks as one authoritative row per `pick_no`. A usable board must be
+the complete contiguous prefix `1..n` within the league's declared draft size. Gaps, duplicate pick
+numbers or players, out-of-range picks, missing player identity, foreign draft identity, history
+regression, or contradictory reuse of a pick put the board in `IN_DOUBT`; a malformed cold start
+exposes no board and cannot produce a recommendation.
+
+Current-draft discovery selects only `drafting` or `pre_draft` drafts. Completed drafts remain
+history, and a board that reaches its declared final pick reopens discovery until Sleeper moves the
+workspace to an upcoming draft or reports no current draft. Completed boards cannot trigger or
+answer Draft Ω.
+
+User draft position is evidence-qualified as `UNKNOWN`, `MAPPING_OBSERVED`, `PROVISIONAL`,
+`CORROBORATED`, or `CONFLICTED`. Clock distance and roster-need claims are withheld when the user
+roster/slot cannot be resolved. Browser and server bind every analysis to the same
+workspace + draft + pick sequence + semantic hash, so a late observation or stale Ω response cannot
+overwrite a newer subject.
+
 ## Layout
 
 ```

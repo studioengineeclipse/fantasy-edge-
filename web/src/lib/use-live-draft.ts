@@ -22,6 +22,8 @@ import {
   DraftIntegrityConflictError,
   analysisIdentity,
   createDraftObserver,
+  createObserverPublicationFence,
+  currentOmegaForIdentity,
   identityMatches,
 } from "./draft-observer.mjs";
 import { fetchDraft, fetchDraftPicks, fetchDraftTradedPicks, fetchPlayerUniverse } from "./sleeper-client";
@@ -39,6 +41,8 @@ type SourceHealth = {
 export function useLiveDraft({
   draftId,
   sleeperUserId,
+  userRosterId,
+  userRosterStatus,
   leagueId,
   enabled,
   askDraftOmega,
@@ -48,6 +52,8 @@ export function useLiveDraft({
 }: {
   draftId: string | null;
   sleeperUserId: string | null;
+  userRosterId?: number | string | null;
+  userRosterStatus?: string | null;
   leagueId: string | null;
   enabled: boolean;
   askDraftOmega: (input: { draftId: string; question: string; origin?: "U" | "M" }) => Promise<any>;
@@ -62,9 +68,14 @@ export function useLiveDraft({
   const [recovery, setRecovery] = useState<any>(null);
 
   const observerRef = useRef<any>(null);
+  const observerTokenRef = useRef<any>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const omegaInFlight = useRef(false);
-  const stoppedRef = useRef(false);
+  const tickRef = useRef<any>(null);
+  const omegaInFlight = useRef<any>(null);
+  const publicationFenceRef = useRef<any>(null);
+  if (publicationFenceRef.current === null) {
+    publicationFenceRef.current = createObserverPublicationFence();
+  }
 
   // Autonomous analysis is fenced on a device-local lease keyed by
   // workspace + draft + AnalysisIdentity + policy. A plain in-memory "last
@@ -77,12 +88,19 @@ export function useLiveDraft({
   const policy = analysisPolicyFingerprint({ modelEnabled, models, egressPolicyVersion });
   const backoffUntil = useRef(0);
 
-  const publish = (observer: any, health?: SourceHealth) => {
+  const publish = (observer: any, token: any, health?: SourceHealth) => {
+    if (!publicationFenceRef.current.isCurrent(token)) return false;
     setState(observer.state);
-    setSourceHealth(health ?? { status: observer.health });
+    setOmega((current: any) => currentOmegaForIdentity(current, observer.identity));
+    setSourceHealth(health ?? {
+      status: observer.health,
+      ...(observer.lastError ? { message: observer.lastError } : {}),
+    });
+    return true;
   };
 
-  const runOmega = useCallback(async (observation: any, observer: any) => {
+  const runOmega = useCallback(async (observation: any, observer: any, token: any) => {
+    if (!publicationFenceRef.current.isCurrent(token)) return;
     if (omegaInFlight.current || !draftId || !sleeperUserId) return;
     // No reasoning over a board we cannot stand behind.
     if (!observer.admitsAnalysis()) return;
@@ -103,8 +121,12 @@ export function useLiveDraft({
     // holds it or this subject was already terminally analysed.
     const lease = await leaseStore.current.acquire(key);
     if (!lease) return;
+    if (!publicationFenceRef.current.isCurrent(token)) {
+      await leaseStore.current.release(key, lease);
+      return;
+    }
 
-    omegaInFlight.current = true;
+    omegaInFlight.current = token;
     setOmegaRunStatus("RECALCULATING");
     try {
       const result = await askDraftOmega({
@@ -112,6 +134,10 @@ export function useLiveDraft({
         question: "Autonomous material-change analysis",
         origin: "M",
       });
+      if (!publicationFenceRef.current.isCurrent(token)) {
+        await leaseStore.current.commit(key, lease, { status: result?.status ?? "DONE" });
+        return;
+      }
       // Fence the answer on content+evidence identity, not a version counter.
       if (identityMatches(result?.identity, observation.identity)
         && identityMatches(observerRef.current?.identity, observation.identity)) {
@@ -124,33 +150,36 @@ export function useLiveDraft({
       // refused if a newer lease generation has taken over in the meantime.
       await leaseStore.current.commit(key, lease, { status: result?.status ?? "DONE" });
     } catch {
-      setOmegaRunStatus("ERROR");
       // Release rather than commit, so a later attempt is allowed — but not
       // immediately, and never in a tight loop.
       await leaseStore.current.release(key, lease);
-      backoffUntil.current = Date.now() + 30_000;
+      if (publicationFenceRef.current.isCurrent(token)) {
+        setOmegaRunStatus("ERROR");
+        backoffUntil.current = Date.now() + 30_000;
+      }
     } finally {
-      omegaInFlight.current = false;
+      if (omegaInFlight.current === token) omegaInFlight.current = null;
     }
   }, [askDraftOmega, draftId, leagueId, policy, sleeperUserId]);
 
-  const schedule = useCallback((observer: any) => {
-    if (stoppedRef.current) return;
+  const schedule = useCallback((observer: any, token: any) => {
+    if (!publicationFenceRef.current.isCurrent(token)) return;
     if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => void tick(observer), observer.interval());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    timerRef.current = setTimeout(() => void tickRef.current?.(observer, token), observer.interval());
   }, []);
 
-  const tick = useCallback(async (observer: any) => {
-    if (stoppedRef.current) return;
+  const tick = useCallback(async (observer: any, token: any) => {
+    if (!publicationFenceRef.current.isCurrent(token)) return;
     try {
       const observed = await observer.observe();
-      publish(observer);
+      if (!publicationFenceRef.current.isCurrent(token)) return;
+      publish(observer, token);
       // Autonomous analysis only on a genuinely new subject.
       if (observed.verified && observed.changed && observed.wantsOmega) {
-        void runOmega(observed, observer);
+        void runOmega(observed, observer, token);
       }
     } catch (error) {
+      if (!publicationFenceRef.current.isCurrent(token)) return;
       if (error instanceof DraftIntegrityConflictError) {
         // A data-integrity violation, NOT a network problem. The observer is
         // already holding the last verified board; surface the doubt and try to
@@ -164,58 +193,84 @@ export function useLiveDraft({
         setOmegaRunStatus("IDLE");
         try {
           const outcome = await observer.confirmReplacement();
+          if (!publicationFenceRef.current.isCurrent(token)) return;
           if (outcome.recovery === "CONFIRMED_PROVIDER_CORRECTION") {
             setRecovery(outcome.event);
-            publish(observer, {
+            publish(observer, token, {
               status: "LIVE",
               message: "A provider correction was confirmed by two independent readings.",
             });
             // The corrected board is a different subject, so it keys to a new
             // lease automatically — nothing to reset.
           } else if (outcome.recovery === "REAFFIRMED") {
-            publish(observer, { status: "LIVE" });
+            publish(observer, token, { status: "LIVE" });
           } else {
-            publish(observer, {
+            publish(observer, token, {
               status: "IN_DOUBT",
               message: "Confirmation readings disagreed. The board stays unverified until Sleeper settles.",
             });
           }
         } catch {
-          publish(observer, { status: "IN_DOUBT", message: "Could not confirm the disputed board." });
+          if (!publicationFenceRef.current.isCurrent(token)) return;
+          publish(observer, token, { status: "IN_DOUBT", message: "Could not confirm the disputed board." });
         }
       } else {
         const message = error instanceof Error ? error.message : "Draft observation failed";
         observer.fail(message);
-        publish(observer, { status: "DEGRADED", message });
+        publish(observer, token, { status: "DEGRADED", message });
       }
     }
-    schedule(observer);
+    schedule(observer, token);
   }, [runOmega, schedule]);
+  tickRef.current = tick;
 
   useEffect(() => {
-    if (!enabled || !draftId || !sleeperUserId) return undefined;
+    if (!enabled || !draftId || !sleeperUserId) {
+      observerRef.current = null;
+      observerTokenRef.current = null;
+      setState(null);
+      setOmega(null);
+      setOmegaRunStatus("IDLE");
+      setSourceHealth({ status: "IDLE" });
+      setRecovery(null);
+      return undefined;
+    }
 
-    stoppedRef.current = false;
     const observer = createDraftObserver({
       fetchDraft,
       fetchPicks: fetchDraftPicks,
       fetchTradedPicks: fetchDraftTradedPicks,
       fetchPlayers: fetchPlayerUniverse,
       sleeperUserId,
+      userRosterId,
+      userRosterStatus,
       workspace: { userId: sleeperUserId, leagueId },
     });
     observer.setDraftId(draftId);
+    const token = publicationFenceRef.current.activate(observer);
     observerRef.current = observer;
+    observerTokenRef.current = token;
+    setState(null);
+    setOmega(null);
+    setOmegaRunStatus("IDLE");
+    setSourceHealth({ status: "RECOVERING", message: "Establishing a verified Sleeper draft board." });
+    setRecovery(null);
+    omegaInFlight.current = null;
     backoffUntil.current = 0;
 
     void (async () => {
       try {
         const first = await observer.resume(draftId);
-        publish(observer);
-        if (first.verified && first.wantsOmega) void runOmega(first, observer);
+        if (!publicationFenceRef.current.isCurrent(token)) return;
+        publish(observer, token);
+        if (first.verified && first.wantsOmega) void runOmega(first, observer, token);
       } catch (error) {
+        if (!publicationFenceRef.current.isCurrent(token)) return;
         if (error instanceof DraftIntegrityConflictError) {
-          publish(observer, { status: "IN_DOUBT", message: "Conflicting pick history on load." });
+          publish(observer, token, {
+            status: "IN_DOUBT",
+            message: error.message || "Conflicting authoritative draft state on load.",
+          });
         } else {
           setSourceHealth({
             status: "DEGRADED",
@@ -223,36 +278,41 @@ export function useLiveDraft({
           });
         }
       }
-      schedule(observer);
+      schedule(observer, token);
     })();
 
     // Waking from suspend: rebuild rather than resuming a timer we cannot prove
     // kept running. resume() reconciles, so a conflict still routes to IN_DOUBT.
     const onVisible = () => {
-      if (document.visibilityState !== "visible" || stoppedRef.current) return;
+      if (document.visibilityState !== "visible" || !publicationFenceRef.current.isCurrent(token)) return;
       void (async () => {
         try {
           await observer.resume(draftId);
-          publish(observer);
+          if (!publicationFenceRef.current.isCurrent(token)) return;
+          publish(observer, token);
         } catch (error) {
+          if (!publicationFenceRef.current.isCurrent(token)) return;
           if (error instanceof DraftIntegrityConflictError) {
-            publish(observer, { status: "IN_DOUBT", message: "Conflicting pick history after resume." });
+            publish(observer, token, { status: "IN_DOUBT", message: "Conflicting pick history after resume." });
           }
         }
-        schedule(observer);
+        schedule(observer, token);
       })();
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", onVisible);
 
     return () => {
-      stoppedRef.current = true;
+      publicationFenceRef.current.invalidate(token);
+      if (observerTokenRef.current === token) observerTokenRef.current = null;
+      if (observerRef.current === observer) observerRef.current = null;
       if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = null;
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onVisible);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftId, enabled, sleeperUserId, leagueId]);
+  }, [draftId, enabled, sleeperUserId, userRosterId, userRosterStatus, leagueId]);
 
   /**
    * Manual Ask Ω. Repeats for the same subject are allowed — no deduplication —
@@ -261,7 +321,8 @@ export function useLiveDraft({
    */
   const ask = useCallback(async (question: string) => {
     const observer = observerRef.current;
-    if (!draftId || !observer) return;
+    const token = observerTokenRef.current;
+    if (!draftId || !observer || !publicationFenceRef.current.isCurrent(token)) return;
     if (!observer.admitsAnalysis()) {
       setOmegaRunStatus("INDETERMINATE");
       return;
@@ -270,6 +331,7 @@ export function useLiveDraft({
     setOmegaRunStatus("RECALCULATING");
     try {
       const result = await askDraftOmega({ draftId, question, origin: "U" });
+      if (!publicationFenceRef.current.isCurrent(token)) return;
       if (identityMatches(result?.identity, at) && identityMatches(observerRef.current?.identity, at)) {
         setOmega(result);
         setOmegaRunStatus(result?.status === "AI_UNAVAILABLE" ? "ERROR" : "READY");
@@ -277,13 +339,19 @@ export function useLiveDraft({
         setOmegaRunStatus("SUPERSEDED");
       }
     } catch {
-      setOmegaRunStatus("ERROR");
+      if (publicationFenceRef.current.isCurrent(token)) setOmegaRunStatus("ERROR");
     }
   }, [askDraftOmega, draftId]);
 
+  const visibleState = state?.draftId === draftId ? state : null;
+  const visibleIdentity = visibleState && observerRef.current?.state === visibleState
+    ? observerRef.current.identity
+    : null;
+  const visibleOmega = currentOmegaForIdentity(omega, visibleIdentity);
+
   return {
-    state,
-    omega,
+    state: visibleState,
+    omega: visibleOmega,
     omegaRunStatus,
     sourceHealth,
     recovery,

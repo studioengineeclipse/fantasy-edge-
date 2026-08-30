@@ -17,7 +17,14 @@ export function selectPrimaryDraft(drafts = []) {
   if (active.length) return active[0];
   const upcoming = valid.filter((draft) => draft.status === 'pre_draft').sort((a, b) => Number(a.start_time ?? Number.MAX_SAFE_INTEGER) - Number(b.start_time ?? Number.MAX_SAFE_INTEGER));
   if (upcoming.length) return upcoming[0];
-  return valid.sort((a, b) => Number(b.start_time ?? 0) - Number(a.start_time ?? 0))[0] ?? null;
+  return null;
+}
+
+export function shouldRefreshDraftDiscovery({
+  observedDraftId, primaryDraftId, draftCompleted, status = null, phase = null,
+}) {
+  const terminal = Boolean(draftCompleted || status === 'complete' || phase === 'DRAFT_COMPLETE');
+  return Boolean(terminal && observedDraftId && observedDraftId === primaryDraftId);
 }
 
 export function shouldRunDeepDraftAnalysis(materiality = []) {

@@ -13,12 +13,17 @@
 //
 // It returns the semantic identity of what it analyzed so the browser can
 // discard an answer that no longer describes the draft on screen. Identity is
-// draftId + sequence + semanticHash, never stateVersion: stateVersion counts
+// workspace + draftId + sequence + semanticHash, never stateVersion:
+// stateVersion counts
 // the observations a particular runtime happened to make, so a fresh server
 // rebuild and a long-running browser legitimately disagree on it while
 // describing identical Sleeper facts.
 
-import { createDraftState } from '@b1mu/engine/live-draft-core';
+import {
+  DraftPickIntegrityError,
+  createDraftSemanticIdentity,
+  createDraftState,
+} from '@b1mu/engine/live-draft-core';
 import { SleeperDraftClient } from '@b1mu/engine/sleeper-draft-client';
 import { REQUIREMENT, observeSource, rollupEvidence } from '@b1mu/engine/source-evidence';
 
@@ -38,18 +43,14 @@ const DRAFT_SOURCE_SPEC = [
 ];
 
 /** The content identity of a draft observation. */
-export function semanticIdentity(state) {
-  if (!state) return null;
-  return {
-    draftId: state.draftId ?? null,
-    sequence: Number(state.sequence ?? 0),
-    semanticHash: state.semanticHash ?? null,
-  };
+export function semanticIdentity(state, workspace = null) {
+  return createDraftSemanticIdentity(state, workspace);
 }
 
 export function identityMatches(a, b) {
   if (!a || !b) return false;
-  return a.draftId === b.draftId
+  return a.workspace === b.workspace
+    && a.draftId === b.draftId
     && Number(a.sequence) === Number(b.sequence)
     && a.semanticHash === b.semanticHash;
 }
@@ -65,10 +66,15 @@ export function identityMatches(a, b) {
  *
  * @param {object} input
  * @param {string} input.sleeperUserId  Resolved Sleeper user id (never a client claim)
+ * @param {number|string|null} [input.userRosterId] League-observed roster identity
+ * @param {string|null} [input.userRosterStatus] Resolution status for the roster observation
  * @param {object} input.draft          Pre-authorized draft record
  * @param {SleeperDraftClient} [input.client]
  */
-export async function buildDraftSnapshot({ sleeperUserId, draft, client = new SleeperDraftClient() }) {
+export async function buildDraftSnapshot({
+  sleeperUserId, userRosterId = null, userRosterStatus = null,
+  draft, client = new SleeperDraftClient(),
+}) {
   if (!sleeperUserId) throw new Error('sleeperUserId is required to rebuild draft state');
   if (!draft) return { draft: null, state: null, identity: null, evidence: null };
   if (!draft.draft_id) throw new Error('buildDraftSnapshot requires an authorized draft record');
@@ -101,19 +107,47 @@ export async function buildDraftSnapshot({ sleeperUserId, draft, client = new Sl
     };
   }
 
-  const state = createDraftState({
-    draft: liveDraft.data,
-    picks: picks.data,
-    tradedPicks: tradedPicks.data,
-    playerMap: players.data,
-    sleeperUserId,
-    previousState: null,
-  });
+  let state;
+  try {
+    state = createDraftState({
+      draft: liveDraft.data,
+      picks: picks.data,
+      tradedPicks: tradedPicks.data,
+      playerMap: players.data,
+      sleeperUserId,
+      userRosterId,
+      userRosterStatus,
+      expectedDraftId: draft.draft_id,
+      expectedLeagueId: draft.league_id ?? null,
+      previousState: null,
+    });
+  } catch (error) {
+    if (!(error instanceof DraftPickIntegrityError) && error?.code !== 'DRAFT_PICK_INTEGRITY') throw error;
+    return {
+      draft: liveDraft.data,
+      state: null,
+      identity: null,
+      evidence: {
+        status: 'IN_DOUBT',
+        complete: false,
+        unresolved: [{
+          source: error?.details?.subject === 'draft' ? 'draft' : 'picks',
+          code: error.code,
+          details: error.details ?? null,
+        }],
+        observations,
+      },
+      verified: false,
+    };
+  }
 
   return {
     draft: liveDraft.data,
     state,
-    identity: semanticIdentity(state),
+    identity: semanticIdentity(state, {
+      userId: sleeperUserId,
+      leagueId: draft.league_id ?? state.leagueId ?? null,
+    }),
     evidence: { status: rollup.status, complete: true, unresolved: [], observations },
     verified: true,
   };

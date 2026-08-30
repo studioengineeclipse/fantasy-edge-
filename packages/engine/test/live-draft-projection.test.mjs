@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { selectPrimaryDraft, shouldRunDeepDraftAnalysis, projectLiveFeed } from '../server/fantasy/live-draft-projection.mjs';
+import {
+  projectLiveFeed,
+  selectPrimaryDraft,
+  shouldRefreshDraftDiscovery,
+  shouldRunDeepDraftAnalysis,
+} from '../server/fantasy/live-draft-projection.mjs';
 
 test('active drafting state outranks upcoming and completed drafts', () => {
   const drafts = [
@@ -18,6 +23,24 @@ test('when no draft is active, nearest upcoming draft wins before latest complet
     { draft_id: 'soon', status: 'pre_draft', start_time: 300 },
   ];
   assert.equal(selectPrimaryDraft(drafts)?.draft_id, 'soon');
+});
+
+test('completed-only history is never substituted as the current draft', () => {
+  const drafts = [
+    { draft_id: 'done-new', status: 'complete', start_time: 500 },
+    { draft_id: 'done-old', status: 'complete', start_time: 200 },
+  ];
+
+  assert.equal(selectPrimaryDraft(drafts), null);
+});
+
+test('completed local state reopens discovery until authority moves off that draft', () => {
+  assert.equal(shouldRefreshDraftDiscovery({ observedDraftId: 'd1', primaryDraftId: 'd1', draftCompleted: true, status: 'drafting' }), true);
+  assert.equal(shouldRefreshDraftDiscovery({ observedDraftId: 'd1', primaryDraftId: 'd1', draftCompleted: false, status: 'complete' }), true);
+  assert.equal(shouldRefreshDraftDiscovery({ observedDraftId: 'd1', primaryDraftId: 'd1', draftCompleted: false, phase: 'DRAFT_COMPLETE' }), true);
+  assert.equal(shouldRefreshDraftDiscovery({ observedDraftId: 'd1', primaryDraftId: 'd1', draftCompleted: false }), false);
+  assert.equal(shouldRefreshDraftDiscovery({ observedDraftId: 'd1', primaryDraftId: 'd2', draftCompleted: true }), false);
+  assert.equal(shouldRefreshDraftDiscovery({ observedDraftId: 'd1', primaryDraftId: null, draftCompleted: true }), false);
 });
 
 test('every new pick triggers autonomous deep draft feedback while other material triggers remain supported', () => {

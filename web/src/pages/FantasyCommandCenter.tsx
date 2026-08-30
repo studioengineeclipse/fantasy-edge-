@@ -25,6 +25,7 @@ import { Login } from "@/pages/Login";
 import { useAuth } from "@/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { useLiveDraft } from "@/lib/use-live-draft";
+import { describeDraftDiscovery } from "@/lib/draft-integrity-ui.mjs";
 import { deviceStore } from "@/lib/device";
 import type { ProjectionEnvelope, Workspace } from "@/lib/device-store.mjs";
 import {
@@ -33,6 +34,7 @@ import {
 } from "@/lib/workspace-identity.mjs";
 import { canTriggerManualRefresh, shouldAttemptLoginRefresh } from "@/shared/fantasy-sync-policy";
 import { transitionSyncUiStatus, type SyncUiStatus } from "@/shared/fantasy-sync-ui";
+import { shouldRefreshDraftDiscovery } from "@b1mu/engine/live-draft-projection";
 
 // Freshness answers "how current is the last VERIFIED observation".
 // Completeness ("how much did we actually see") is a separate dimension and is
@@ -129,8 +131,11 @@ export default function FantasyCommandCenter() {
   const preferencesQuery = trpc.fantasy.preferences.useQuery(undefined, { enabled, retry: false });
   const liveDraftQuery = trpc.fantasy.liveDraft.useQuery(undefined, {
     enabled: Boolean(user && preferencesQuery.data?.sleeperUserId),
-    retry: false,
-    refetchOnWindowFocus: false,
+    retry: 2,
+    retryDelay: (attempt) => Math.min(1_000 * (2 ** attempt), 5_000),
+    refetchInterval: (query) => query.state.status === "error" ? 3_000 : false,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
   });
   const utils = trpc.useUtils();
 
@@ -246,15 +251,49 @@ export default function FantasyCommandCenter() {
   const intelligence = (intelligenceQuery.data ?? null) as IntelligenceData | null;
   const draftInitial = liveDraftQuery.data as any;
   const draftId = draftInitial?.primaryDraftId ?? null;
+  const draftDiscoveryHealth = describeDraftDiscovery({
+    isError: liveDraftQuery.isError,
+    isLoading: liveDraftQuery.isLoading,
+    hasData: liveDraftQuery.data != null,
+    errorMessage: liveDraftQuery.error instanceof Error ? liveDraftQuery.error.message : null,
+  });
 
   const draft = useLiveDraft({
     draftId,
     sleeperUserId: preferencesQuery.data?.sleeperUserId ?? null,
+    userRosterId: draftInitial?.userRosterId ?? null,
+    userRosterStatus: draftInitial?.userRosterStatus ?? null,
     leagueId: preferencesQuery.data?.leagueId ?? null,
     enabled: Boolean(user && draftId),
     askDraftOmega: (input) => draftAskMutation.mutateAsync(input),
   });
-  const isDraftLive = ["drafting", "pre_draft"].includes(String(draft.state?.status ?? draftInitial?.status ?? ""));
+  const isDraftLive = !draft.state?.draftCompleted
+    && ["drafting", "pre_draft"].includes(String(draft.state?.status ?? draftInitial?.status ?? ""));
+
+  // Browser pick polling observes one selected draft. Once that board reaches
+  // its declared final pick, reopen league-level draft discovery until Sleeper
+  // either marks it complete, selects an upcoming draft, or reports no current
+  // draft. Completed history is never kept alive as the primary by inertia.
+  useEffect(() => {
+    if (!shouldRefreshDraftDiscovery({
+      observedDraftId: draft.state?.draftId ?? null,
+      primaryDraftId: draftId,
+      draftCompleted: Boolean(draft.state?.draftCompleted),
+      status: draft.state?.status ?? null,
+      phase: draft.state?.phase ?? null,
+    })) return undefined;
+
+    void liveDraftQuery.refetch();
+    const interval = window.setInterval(() => void liveDraftQuery.refetch(), 5_000);
+    return () => window.clearInterval(interval);
+  }, [
+    draft.state?.draftCompleted,
+    draft.state?.draftId,
+    draft.state?.phase,
+    draft.state?.status,
+    draftId,
+    liveDraftQuery.refetch,
+  ]);
 
   useEffect(() => {
     const persistedStatus = data?.latestSync?.status;
@@ -389,7 +428,7 @@ export default function FantasyCommandCenter() {
     ? <LiveDraftOmega
         data={draftInitial}
         state={draft.state}
-        sourceHealth={draft.sourceHealth}
+        sourceHealth={draftDiscoveryHealth ?? draft.sourceHealth}
         transport={draft.transport}
         omega={draft.omega}
         omegaRunStatus={draft.omegaRunStatus}

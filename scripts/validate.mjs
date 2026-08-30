@@ -99,6 +99,7 @@ ok = gate('tests', 'node', [
   'api/_lib/egress.test.mjs',
   'api/_lib/router.test.mjs',
   'web/src/lib/draft-integrity.test.mjs',
+  'web/src/lib/draft-integrity-ui.test.mjs',
   'web/src/lib/analysis-lease.test.mjs',
   'web/src/lib/device-boundary.test.mjs',
   'web/src/components/nav-contract.test.mjs',

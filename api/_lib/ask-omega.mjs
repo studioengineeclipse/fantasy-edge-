@@ -185,6 +185,19 @@ export async function askDraftOmega({
     };
   }
 
+  if (state.draftCompleted || state.phase === 'DRAFT_COMPLETE' || state.status === 'complete') {
+    return {
+      status: 'INDETERMINATE',
+      identity,
+      evidence,
+      deterministic: null,
+      recommendation: null,
+      layer2: null,
+      unresolved: ['The authoritative draft board is complete; no further pick recommendation is admissible'],
+      egress: { transmitted: false, reason: 'DRAFT_COMPLETE' },
+    };
+  }
+
   // The deterministic finding is always computed, with or without a model.
   const layer2 = buildLayer2DraftFinding(state);
   const base = { identity, evidence, deterministic: layer2, recommendation: null };

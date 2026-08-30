@@ -113,6 +113,25 @@ test('draft Ask Omega reports INDETERMINATE when no draft exists, instead of gue
   assert.equal(result.recommendation, null);
 });
 
+test('draft Ask Omega refuses recommendations after the authoritative board completes', async () => {
+  const state = { ...draftState(), draftCompleted: true, phase: 'DRAFT_COMPLETE', status: 'complete' };
+  const identity = semanticIdentity(state);
+  let transmitted = false;
+  const result = await askDraftOmega({
+    state,
+    identity,
+    question: 'Who now?',
+    authority: grantManual(),
+    fetchFn: async () => { transmitted = true; throw new Error('must not transmit'); },
+  });
+
+  assert.equal(result.status, 'INDETERMINATE');
+  assert.deepEqual(result.identity, identity, 'the terminal board identity remains explicit');
+  assert.equal(result.recommendation, null);
+  assert.equal(result.deterministic, null);
+  assert.equal(transmitted, false);
+});
+
 test('semantic identity is stable across observation history, unlike stateVersion', () => {
   const PLAYERS = {
     100: { player_id: '100', full_name: 'A Back', position: 'RB', team: 'SF', search_rank: 1, status: 'active' },
@@ -151,6 +170,7 @@ test('identityMatches rejects a stale or foreign draft observation', () => {
   assert.equal(identityMatches(a, { ...a, sequence: a.sequence + 1 }), false);
   assert.equal(identityMatches(a, { ...a, semanticHash: 'x'.repeat(64) }), false);
   assert.equal(identityMatches(a, { ...a, draftId: 'other' }), false);
+  assert.equal(identityMatches(a, { ...a, workspace: 'foreign:league' }), false);
   assert.equal(identityMatches(a, null), false);
   assert.equal(identityMatches(null, a), false);
 });

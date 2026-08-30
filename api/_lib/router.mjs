@@ -140,6 +140,24 @@ function resolveLeagueSelection(prefs, leagues) {
     : { status: 'SELECTION_REQUIRED', league: null, configuredLeagueId: null };
 }
 
+function resolveUserRosterEvidence(rosters, sleeperUserId) {
+  if (!Array.isArray(rosters) || !sleeperUserId) {
+    return { userRosterId: null, userRosterStatus: 'UNAVAILABLE' };
+  }
+  const matches = rosters.filter((roster) => {
+    if (!roster || typeof roster !== 'object') return false;
+    if (String(roster.owner_id ?? '') === String(sleeperUserId)) return true;
+    return Array.isArray(roster.co_owners)
+      && roster.co_owners.some((ownerId) => String(ownerId) === String(sleeperUserId));
+  });
+  const ids = [...new Set(matches
+    .map((roster) => Number(roster.roster_id))
+    .filter((rosterId) => Number.isInteger(rosterId) && rosterId > 0))];
+  if (ids.length === 1) return { userRosterId: ids[0], userRosterStatus: 'RESOLVED' };
+  if (ids.length > 1) return { userRosterId: null, userRosterStatus: 'AMBIGUOUS' };
+  return { userRosterId: null, userRosterStatus: 'NOT_FOUND' };
+}
+
 /**
  * @param {object} deps
  * @param {() => ({ user: { id: string } } | null)} deps.getSession
@@ -183,8 +201,16 @@ export function createFantasyService(deps) {
       );
     }
 
-    const drafts = await deps.sleeper.getLeagueDrafts(selection.league.league_id);
+    const [drafts, rosterObservation] = await Promise.all([
+      deps.sleeper.getLeagueDrafts(selection.league.league_id),
+      deps.sleeper.getLeagueRosters(selection.league.league_id)
+        .then((rosters) => ({ status: 'OBSERVED', rosters }))
+        .catch(() => ({ status: 'UNAVAILABLE', rosters: null })),
+    ]);
     const allowed = (Array.isArray(drafts) ? drafts : []).filter((draft) => draft?.draft_id);
+    const rosterEvidence = rosterObservation.status === 'OBSERVED'
+      ? resolveUserRosterEvidence(rosterObservation.rosters, prefs.sleeperUserId)
+      : { userRosterId: null, userRosterStatus: 'UNAVAILABLE' };
 
     return {
       prefs,
@@ -192,6 +218,7 @@ export function createFantasyService(deps) {
       league: selection.league,
       drafts: allowed,
       allowedDraftIds: allowed.map((draft) => draft.draft_id),
+      ...rosterEvidence,
     };
   };
 
@@ -436,6 +463,8 @@ export function createFantasyService(deps) {
         leagueId: authority.league.league_id,
         primaryDraftId: primary?.draft_id ?? null,
         status: primary?.status ?? null,
+        userRosterId: authority.userRosterId,
+        userRosterStatus: authority.userRosterStatus,
         // The recovered SSE runtime needs an always-on process; this
         // deployment observes the draft from the browser instead.
         transport: 'CLIENT_POLLING',
@@ -456,6 +485,8 @@ export function createFantasyService(deps) {
 
       const snapshot = await buildDraftSnapshot({
         sleeperUserId: authority.prefs.sleeperUserId,
+        userRosterId: authority.userRosterId,
+        userRosterStatus: authority.userRosterStatus,
         draft,
         client: deps.draftClient,
       });
@@ -493,6 +524,8 @@ export function createFantasyService(deps) {
 
       const snapshot = await buildDraftSnapshot({
         sleeperUserId: authority.prefs.sleeperUserId,
+        userRosterId: authority.userRosterId,
+        userRosterStatus: authority.userRosterStatus,
         draft,
         client: deps.draftClient,
       });

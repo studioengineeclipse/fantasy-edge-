@@ -6,7 +6,10 @@ import {
   DRAFT_HEALTH,
   analysisIdentity,
   createDraftObserver,
+  createObserverPublicationFence,
+  currentOmegaForIdentity,
   identityMatches,
+  shouldRequestOmega,
 } from './draft-observer.mjs';
 
 const PLAYERS = {
@@ -58,6 +61,37 @@ function scripted(pickSets, { tradedSets = null } = {}) {
   return { observer, reads: () => read };
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+test('an observer publication fence rejects completions from a replaced observer', async () => {
+  const fence = createObserverPublicationFence();
+  const oldRead = deferred();
+  const oldToken = fence.activate({ id: 'old' });
+  const published = [];
+  const oldCompletion = oldRead.promise.then(() => {
+    if (fence.isCurrent(oldToken)) published.push('old');
+  });
+
+  const currentToken = fence.activate({ id: 'current' });
+  oldRead.resolve();
+  await oldCompletion;
+
+  assert.deepEqual(published, [], 'a replaced observer cannot publish after its await completes');
+  assert.equal(fence.isCurrent(currentToken), true);
+  fence.invalidate(oldToken);
+  assert.equal(fence.isCurrent(currentToken), true, 'old cleanup cannot invalidate the replacement');
+  fence.invalidate(currentToken);
+  assert.equal(fence.isCurrent(currentToken), false);
+});
+
 // ------------------------------------------------------------ traded picks
 
 test('traded picks are fetched and participate in board identity', async () => {
@@ -88,8 +122,75 @@ test('an unavailable traded-picks read is not a verified board', async () => {
 
   assert.equal(result.verified, false, 'missing authority-critical evidence cannot be a verified board');
   assert.equal(result.evidence.sources.tradedPicks.status, 'UNAVAILABLE');
+  assert.equal(observer.health, DRAFT_HEALTH.DEGRADED, 'a cold source failure is degraded, not an idle no-draft claim');
+  assert.match(observer.lastError, /tradedPicks/);
+  assert.ok(observer.interval() <= 5_000, 'cold recovery must retry promptly rather than waiting an idle minute');
   // Crucially: not equivalent to an observed-empty traded-pick list.
   assert.notEqual(result.evidence.sources.tradedPicks.status, 'OBSERVED');
+});
+
+test('a completed board is never admissible for another Omega recommendation', async () => {
+  const completeDraft = { ...DRAFT, status: 'complete' };
+  const completePlayers = Object.fromEntries(Array.from({ length: 8 }, (_, index) => {
+    const playerId = `completed-${index + 1}`;
+    return [playerId, {
+      player_id: playerId,
+      full_name: `Completed ${index + 1}`,
+      position: 'RB',
+      team: 'FA',
+      search_rank: 100 + index,
+      status: 'active',
+    }];
+  }));
+  const allPicks = Array.from({ length: 8 }, (_, index) => {
+    const no = index + 1;
+    return {
+      draft_id: 'd1',
+      pick_no: no,
+      round: Math.ceil(no / 2),
+      draft_slot: no % 2 === 0 ? 2 : 1,
+      roster_id: no % 2 === 0 ? 2 : 1,
+      player_id: `completed-${no}`,
+      metadata: { position: 'RB' },
+    };
+  });
+  const observer = createDraftObserver({
+    fetchDraft: async () => completeDraft,
+    fetchPicks: async () => allPicks,
+    fetchTradedPicks: async () => [],
+    fetchPlayers: async () => completePlayers,
+    sleeperUserId: 'user-me',
+    workspace: { userId: 'user-me', leagueId: 'L1' },
+  });
+  observer.setDraftId('d1');
+
+  const result = await observer.observe({ reconcile: false });
+
+  assert.equal(result.state.draftCompleted, true);
+  assert.equal(result.wantsOmega, false);
+  assert.equal(observer.admitsAnalysis(), false);
+  assert.equal(shouldRequestOmega({ draftCompleted: true, userOnClock: true, materiality: ['NEW_PICK'] }), false);
+});
+
+test('an authorized observer rejects a fetched draft and picks that silently switch identity', async () => {
+  const foreignDraft = { ...DRAFT, draft_id: 'foreign' };
+  const observer = createDraftObserver({
+    fetchDraft: async () => foreignDraft,
+    fetchPicks: async () => [],
+    fetchTradedPicks: async () => [],
+    fetchPlayers: async () => PLAYERS,
+    sleeperUserId: 'user-me',
+    workspace: { userId: 'user-me', leagueId: 'L1' },
+  });
+  observer.setDraftId('d1');
+
+  await assert.rejects(
+    () => observer.observe({ reconcile: false }),
+    (error) => error instanceof DraftIntegrityConflictError
+      && /different draft|identity/i.test(error.message),
+  );
+  assert.equal(observer.state, null);
+  assert.equal(observer.health, DRAFT_HEALTH.IN_DOUBT);
 });
 
 // --------------------------------------------------------- analysis identity
@@ -178,6 +279,71 @@ test('a cold start with no verified board adopts directly', async () => {
   assert.equal(observer.health, DRAFT_HEALTH.LIVE);
 });
 
+test('a malformed cold start enters IN_DOUBT and exposes no recommendation board', async () => {
+  const { observer } = scripted([[pick(1, '100'), pick(3, '102')]]);
+
+  await assert.rejects(
+    () => observer.observe({ reconcile: false }),
+    DraftIntegrityConflictError,
+  );
+  assert.equal(observer.health, DRAFT_HEALTH.IN_DOUBT);
+  assert.equal(observer.state, null);
+  assert.equal(observer.admitsAnalysis(), false);
+});
+
+test('a late older observation cannot rewind a newer published board', async () => {
+  const oldPicks = deferred();
+  const newPicks = deferred();
+  let pickRead = 0;
+  const observer = createDraftObserver({
+    fetchDraft: async () => DRAFT,
+    fetchPicks: async () => (pickRead++ === 0 ? oldPicks.promise : newPicks.promise),
+    fetchTradedPicks: async () => [],
+    fetchPlayers: async () => PLAYERS,
+    sleeperUserId: 'user-me',
+    workspace: { userId: 'user-me', leagueId: 'L1' },
+  });
+  observer.setDraftId('d1');
+
+  const older = observer.observe({ reconcile: false });
+  const newer = observer.observe({ reconcile: false });
+  newPicks.resolve([pick(1, '100')]);
+  const newResult = await newer;
+  assert.equal(newResult.state.currentPickNo, 2);
+
+  oldPicks.resolve([]);
+  const oldResult = await older;
+  assert.equal(oldResult.superseded, true);
+  assert.equal(observer.state.currentPickNo, 2);
+  assert.equal(observer.health, DRAFT_HEALTH.LIVE);
+});
+
+test('a late older source failure cannot downgrade newer LIVE health', async () => {
+  const oldPicks = deferred();
+  const newPicks = deferred();
+  let pickRead = 0;
+  const observer = createDraftObserver({
+    fetchDraft: async () => DRAFT,
+    fetchPicks: async () => (pickRead++ === 0 ? oldPicks.promise : newPicks.promise),
+    fetchTradedPicks: async () => [],
+    fetchPlayers: async () => PLAYERS,
+    sleeperUserId: 'user-me',
+    workspace: { userId: 'user-me', leagueId: 'L1' },
+  });
+  observer.setDraftId('d1');
+
+  const older = observer.observe({ reconcile: false });
+  const newer = observer.observe({ reconcile: false });
+  newPicks.resolve([pick(1, '100')]);
+  await newer;
+  oldPicks.reject(new Error('late stale failure'));
+  const oldResult = await older;
+
+  assert.equal(oldResult.superseded, true);
+  assert.equal(observer.health, DRAFT_HEALTH.LIVE);
+  assert.equal(observer.state.currentPickNo, 2);
+});
+
 // ------------------------------------------------- monotonic confirmation
 
 test('two confirming reads that reproduce the verified board restore LIVE without replacement', async () => {
@@ -195,6 +361,82 @@ test('two confirming reads that reproduce the verified board restore LIVE withou
   assert.equal(outcome.recovery, 'REAFFIRMED');
   assert.equal(observer.health, DRAFT_HEALTH.LIVE);
   assert.equal(observer.state.semanticHash, verified.state.semanticHash);
+});
+
+test('confirmation compares canonical pick order rather than provider array order', async () => {
+  const first = pick(1, '100');
+  const second = pick(2, '101', 2, 2);
+  const { observer } = scripted([
+    [first, second],
+    [pick(1, '102'), second], // transient conflict
+    [second, first],          // same verified board, reversed provider order
+    [first, second],          // same verified board, canonical provider order
+  ]);
+  const verified = await observer.observe({ reconcile: false });
+  await assert.rejects(() => observer.observe(), DraftIntegrityConflictError);
+
+  const outcome = await observer.confirmReplacement();
+
+  assert.equal(outcome.recovery, 'REAFFIRMED');
+  assert.equal(observer.health, DRAFT_HEALTH.LIVE);
+  assert.equal(observer.state.semanticHash, verified.state.semanticHash);
+});
+
+test('reaffirmation publishes a monotonic extension and its newest evidence', async () => {
+  const { observer } = scripted([
+    [pick(1, '100')],
+    [pick(1, '101')],                                  // transient conflict
+    [pick(1, '100')],                                  // verified prefix
+    [pick(1, '100'), pick(2, '102', 2, 2)],            // same prefix, now extended
+  ]);
+  const verified = await observer.observe({ reconcile: false });
+  await assert.rejects(() => observer.observe(), DraftIntegrityConflictError);
+
+  const outcome = await observer.confirmReplacement();
+
+  assert.equal(outcome.recovery, 'REAFFIRMED');
+  assert.equal(observer.state.picks.length, 2, 'a reaffirmed prefix must not discard a new pick');
+  assert.ok(observer.state.stateVersion > verified.state.stateVersion, 'published state cannot rewind version');
+  assert.equal(observer.evidence.attemptSeq, observer.publishedAttemptSeq);
+  assert.equal(outcome.event.confirmationAttempt2.attemptSeq, observer.publishedAttemptSeq);
+});
+
+test('confirmation compares full pick authority rather than only pick number and player', async () => {
+  const original = pick(1, '100', 1, 1);
+  const correctedAuthority = pick(1, '100', 2, 2);
+  const { observer } = scripted([
+    [original],
+    [pick(1, '101')],
+    [correctedAuthority],
+    [correctedAuthority],
+  ]);
+  await observer.observe({ reconcile: false });
+  await assert.rejects(() => observer.observe(), DraftIntegrityConflictError);
+
+  const outcome = await observer.confirmReplacement();
+
+  assert.equal(outcome.recovery, 'CONFIRMED_PROVIDER_CORRECTION');
+  assert.equal(observer.state.picks[0].rosterId, 2);
+  assert.equal(observer.state.picks[0].draftSlot, 2);
+});
+
+test('malformed confirmation reads remain IN_DOUBT instead of escaping validation', async () => {
+  const malformed = [pick(1, '100'), pick(3, '102')];
+  const { observer } = scripted([
+    [pick(1, '100')],
+    [pick(1, '101')],
+    malformed,
+    malformed,
+  ]);
+  await observer.observe({ reconcile: false });
+  await assert.rejects(() => observer.observe(), DraftIntegrityConflictError);
+
+  const outcome = await observer.confirmReplacement();
+
+  assert.equal(outcome.recovery, 'UNRESOLVED');
+  assert.equal(observer.health, DRAFT_HEALTH.IN_DOUBT);
+  assert.equal(observer.state.picks.length, 1, 'the last verified board remains authoritative');
+  assert.equal(observer.admitsAnalysis(), false);
 });
 
 test('confirmation accepts a monotonic extension while still proving the disputed prefix', async () => {
@@ -244,6 +486,26 @@ test('disagreeing confirmation reads leave the board IN_DOUBT', async () => {
   assert.equal(observer.health, DRAFT_HEALTH.IN_DOUBT);
 });
 
+test('one later matching observation cannot bypass the two-read recovery gate', async () => {
+  const { observer } = scripted([
+    [pick(1, '100')],
+    [pick(1, '101')],
+    [pick(1, '100')], // one matching read is still insufficient
+    [pick(1, '100')],
+    [pick(1, '100')],
+  ]);
+  await observer.observe({ reconcile: false });
+  await assert.rejects(() => observer.observe(), DraftIntegrityConflictError);
+
+  await assert.rejects(() => observer.observe(), DraftIntegrityConflictError);
+  assert.equal(observer.health, DRAFT_HEALTH.IN_DOUBT);
+  assert.equal(observer.admitsAnalysis(), false);
+
+  const outcome = await observer.confirmReplacement();
+  assert.equal(outcome.recovery, 'REAFFIRMED');
+  assert.equal(observer.health, DRAFT_HEALTH.LIVE);
+});
+
 test('Ω analysis is inadmissible while the board is IN_DOUBT', async () => {
   const { observer } = scripted([
     [pick(1, '100')],
@@ -261,6 +523,16 @@ test('identity helpers still reject a stale or foreign observation', async () =>
   const result = await observer.observe({ reconcile: false });
   assert.equal(identityMatches(result.identity, { ...result.identity, sequence: 99 }), false);
   assert.equal(identityMatches(result.identity, result.identity), true);
+});
+
+test('a cached Omega answer is visible only for its exact current semantic identity', async () => {
+  const { observer } = scripted([[pick(1, '100')]]);
+  const result = await observer.observe({ reconcile: false });
+  const omega = { identity: result.identity, status: 'READY' };
+
+  assert.equal(currentOmegaForIdentity(omega, result.identity), omega);
+  assert.equal(currentOmegaForIdentity(omega, { ...result.identity, semanticHash: 'new-board' }), null);
+  assert.equal(currentOmegaForIdentity(omega, null), null);
 });
 
 // ---------------------------------------------------------------------------
@@ -331,4 +603,28 @@ test('a transport failure does not overwrite an existing IN_DOUBT state', async 
 
   observer.fail(new Error('sleeper 503'));
   assert.equal(observer.health, DRAFT_HEALTH.IN_DOUBT, 'integrity doubt outranks transport degradation');
+});
+
+test('an incomplete observation cannot downgrade an existing integrity dispute', async () => {
+  let observation = 0;
+  const observer = createDraftObserver({
+    fetchDraft: async () => { observation += 1; return DRAFT; },
+    fetchPicks: async () => (observation === 1 ? [pick(1, '100')] : [pick(1, '101')]),
+    fetchTradedPicks: async () => {
+      if (observation >= 3) throw new Error('sleeper 503');
+      return [];
+    },
+    fetchPlayers: async () => PLAYERS,
+    sleeperUserId: 'user-me',
+    workspace: { userId: 'user-me', leagueId: 'L1' },
+  });
+  observer.setDraftId('d1');
+
+  await observer.observe({ reconcile: false });
+  await assert.rejects(() => observer.observe(), DraftIntegrityConflictError);
+  const incomplete = await observer.observe();
+
+  assert.equal(incomplete.verified, false);
+  assert.equal(observer.health, DRAFT_HEALTH.IN_DOUBT);
+  assert.equal(observer.admitsAnalysis(), false);
 });
