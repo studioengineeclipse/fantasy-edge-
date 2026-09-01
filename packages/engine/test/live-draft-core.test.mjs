@@ -105,6 +105,65 @@ test('cold-start state rejects pick numbers outside the declared draft range', (
   );
 });
 
+test('cold-start state rejects a pick whose round contradicts pick_no', () => {
+  assert.throws(
+    () => createDraftState({
+      draft,
+      picks: [{ ...pick(1, 'p1', 1, 11, 'RB'), round: 9 }],
+      tradedPicks: [], playerMap, sleeperUserId: 'userA', previousState: null,
+    }),
+    (error) => error?.code === 'DRAFT_PICK_INTEGRITY'
+      && error?.details?.kind === 'ROUND_MISMATCH'
+      && error?.details?.expected === 1
+      && error?.details?.actual === 9,
+  );
+});
+
+test('cold-start state rejects a pick whose draft slot contradicts pick_no', () => {
+  assert.throws(
+    () => createDraftState({
+      draft,
+      picks: [{ ...pick(1, 'p1', 1, 11, 'RB'), draft_slot: 2 }],
+      tradedPicks: [], playerMap, sleeperUserId: 'userA', previousState: null,
+    }),
+    (error) => error?.code === 'DRAFT_PICK_INTEGRITY'
+      && error?.details?.kind === 'SLOT_MISMATCH'
+      && error?.details?.expected === 1
+      && error?.details?.actual === 2,
+  );
+});
+
+test('unsupported auction drafts cannot produce linear clock claims', () => {
+  assert.throws(
+    () => createDraftState({
+      draft: { ...draft, type: 'auction' },
+      picks: [], tradedPicks: [], playerMap, sleeperUserId: 'userA', previousState: null,
+    }),
+    (error) => error?.code === 'DRAFT_PICK_INTEGRITY'
+      && error?.details?.kind === 'UNSUPPORTED_DRAFT_TYPE'
+      && error?.details?.draftType === 'auction',
+  );
+});
+
+test('malformed declared draft geometry is rejected instead of bypassing round and slot checks', () => {
+  for (const [field, value] of [['teams', 4.5], ['rounds', 4.5], ['teams', null], ['rounds', null]]) {
+    const malformed = {
+      ...draft,
+      settings: { ...draft.settings, [field]: value },
+    };
+    assert.throws(
+      () => createDraftState({
+        draft: malformed,
+        picks: [], tradedPicks: [], playerMap, sleeperUserId: 'userA', previousState: null,
+      }),
+      (error) => error?.code === 'DRAFT_PICK_INTEGRITY'
+        && error?.details?.kind === 'INVALID_DRAFT_GEOMETRY'
+        && error?.details?.field === field,
+      `${field}=${value} must fail closed`,
+    );
+  }
+});
+
 test('cold-start state rejects a pick without a usable player identity', () => {
   assert.throws(
     () => createDraftState({
@@ -143,9 +202,10 @@ test('cold-start state rejects drafting the same player more than once', () => {
 });
 
 test('a full contiguous draft stops at the declared final round', () => {
+  const snakeSlots = [1, 2, 3, 4, 4, 3, 2, 1, 1, 2, 3, 4, 4, 3, 2, 1];
   const fullPicks = Array.from({ length: 16 }, (_, index) => {
     const no = index + 1;
-    const slot = no <= 4 ? no : ((no - 1) % 4) + 1;
+    const slot = snakeSlots[index];
     return pick(no, `selected-${no}`, slot, slot * 11, 'RB');
   });
   const state = createDraftState({
@@ -163,22 +223,18 @@ test('a full contiguous draft stops at the declared final round', () => {
   assert.equal(state.phase, 'DRAFT_COMPLETE');
 });
 
-test('authoritative completed status suppresses clock claims even with an incomplete pick count', () => {
-  const state = createDraftState({
-    draft: { ...draft, status: 'complete' },
-    picks: [pick(1, 'p1', 1, 11, 'RB')],
-    tradedPicks: [],
-    playerMap,
-    sleeperUserId: 'userA',
-    userRosterId: 22,
-    previousState: null,
-  });
-
-  assert.equal(state.draftCompleted, true);
-  assert.equal(state.phase, 'DRAFT_COMPLETE');
-  assert.equal(state.onClockDraftSlot, null);
-  assert.equal(state.userOnClock, false);
-  assert.equal(state.userPicksAway, null);
+test('completed status with an incomplete pick history is not accepted as verified completion', () => {
+  assert.throws(
+    () => createDraftState({
+      draft: { ...draft, status: 'complete' },
+      picks: [pick(1, 'p1', 1, 11, 'RB')],
+      tradedPicks: [], playerMap, sleeperUserId: 'userA', userRosterId: 22, previousState: null,
+    }),
+    (error) => error?.code === 'DRAFT_PICK_INTEGRITY'
+      && error?.details?.kind === 'INCOMPLETE_COMPLETE_DRAFT'
+      && error?.details?.observedPicks === 1
+      && error?.details?.totalPicks === 16,
+  );
 });
 
 test('a slot mapping tied to the observed user roster is provisional without draft_order', () => {

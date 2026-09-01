@@ -23,6 +23,15 @@ function finiteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+function pointsWithDecimal(settings) {
+  const whole = finiteNumber(settings.fpts);
+  if (whole === null) return null;
+  const decimal = finiteNumber(settings.fpts_decimal);
+  if (!Number.isInteger(decimal) || decimal < 0 || decimal > 99) return whole;
+  const signedFraction = (whole < 0 ? -1 : 1) * (decimal / 100);
+  return Math.round((whole + signedFraction) * 100) / 100;
+}
+
 /**
  * Sleeper `GET /league/{id}/rosters` -> roster snapshot rows.
  * @param {unknown} rosters
@@ -38,12 +47,13 @@ export function normalizeRosters(rosters) {
     return [{
       rosterId,
       ownerId: typeof roster.owner_id === 'string' ? roster.owner_id : null,
+      coOwnerIds: stringArray(roster.co_owners),
       playerIds: stringArray(roster.players),
       starterIds: stringArray(roster.starters),
       record: {
         wins: finiteNumber(settings.wins),
         losses: finiteNumber(settings.losses),
-        pointsFor: finiteNumber(settings.fpts),
+        pointsFor: pointsWithDecimal(settings),
       },
     }];
   });

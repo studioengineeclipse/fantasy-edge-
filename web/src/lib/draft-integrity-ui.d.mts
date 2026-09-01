@@ -11,12 +11,23 @@ export type SlotEvidenceDescription = {
   clockClaimsAllowed: boolean;
 };
 
+export function resolveDraftAnalysisPolicy(input?: {
+  modelEnabled?: boolean;
+  models?: readonly string[];
+  egressPolicyVersion?: number;
+} | null): {
+  modelEnabled: boolean;
+  models: string[];
+  egressPolicyVersion: number;
+};
+
 export function describeDraftDiscovery(input?: {
   isError?: boolean;
   isLoading?: boolean;
   hasData?: boolean;
   errorMessage?: string | null;
-}): { status: 'DEGRADED' | 'RECOVERING'; message: string } | null;
+  selectionStatus?: string | null;
+}): { status: 'DEGRADED' | 'RECOVERING' | 'IN_DOUBT'; message: string } | null;
 
 export function describeDraftProgress(input?: {
   draftCompleted?: boolean;

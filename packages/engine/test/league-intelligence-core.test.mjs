@@ -57,3 +57,18 @@ test('missing authoritative data stays provider-limited and never generates fake
   assert.equal(result.waivers.market, null);
   assert.equal(result.trades.recommendation, null);
 });
+
+test('multiple owner or co-owner roster claims remain unresolved', () => {
+  const result = projectLeagueIntelligence({
+    sleeperUserId: 'u1',
+    rosterSnapshots: [
+      { rosterId: 1, ownerId: 'u1', coOwnerIds: [], playerIds: [], starterIds: [], record: {} },
+      { rosterId: 2, ownerId: 'u2', coOwnerIds: ['u1'], playerIds: [], starterIds: [], record: {} },
+    ],
+    matchups: [],
+    transactions: [],
+  });
+
+  assert.equal(result.players.myRosterId, null);
+  assert.equal(result.matchup.myRosterId, null);
+});

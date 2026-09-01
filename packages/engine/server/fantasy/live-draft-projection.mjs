@@ -11,13 +11,25 @@ const DEEP_TRIGGERS = new Set([
   'CONFLICT_REQUIRES_REOPEN',
 ]);
 
-export function selectPrimaryDraft(drafts = []) {
+export const DRAFT_SELECTION = Object.freeze({
+  SELECTED: 'SELECTED',
+  NONE: 'NONE',
+  CONFLICT: 'CONFLICT',
+});
+
+export function resolvePrimaryDraftSelection(drafts = []) {
   const valid = drafts.filter((draft) => draft && draft.draft_id);
   const active = valid.filter((draft) => draft.status === 'drafting').sort((a, b) => Number(b.start_time ?? 0) - Number(a.start_time ?? 0));
-  if (active.length) return active[0];
+  if (active.length === 1) return { status: DRAFT_SELECTION.SELECTED, draft: active[0], candidates: active };
+  if (active.length > 1) return { status: DRAFT_SELECTION.CONFLICT, draft: null, candidates: active };
   const upcoming = valid.filter((draft) => draft.status === 'pre_draft').sort((a, b) => Number(a.start_time ?? Number.MAX_SAFE_INTEGER) - Number(b.start_time ?? Number.MAX_SAFE_INTEGER));
-  if (upcoming.length) return upcoming[0];
-  return null;
+  if (upcoming.length === 1) return { status: DRAFT_SELECTION.SELECTED, draft: upcoming[0], candidates: upcoming };
+  if (upcoming.length > 1) return { status: DRAFT_SELECTION.CONFLICT, draft: null, candidates: upcoming };
+  return { status: DRAFT_SELECTION.NONE, draft: null, candidates: [] };
+}
+
+export function selectPrimaryDraft(drafts = []) {
+  return resolvePrimaryDraftSelection(drafts).draft;
 }
 
 export function shouldRefreshDraftDiscovery({

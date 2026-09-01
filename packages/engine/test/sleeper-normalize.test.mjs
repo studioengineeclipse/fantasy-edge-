@@ -47,10 +47,33 @@ test('normalizes rosters into projector row shape', () => {
   assert.deepEqual(rows[0], {
     rosterId: 1,
     ownerId: 'user-me',
+    coOwnerIds: [],
     playerIds: ['4034', '6794', '5045'],
     starterIds: ['4034', '6794'],
     record: { wins: 3, losses: 1, pointsFor: 412.5 },
   });
+});
+
+test('normalization preserves co-owner identity for downstream roster authority', () => {
+  const [row] = normalizeRosters([{
+    roster_id: 7,
+    owner_id: 'primary-owner',
+    co_owners: ['co-owner', 42, null],
+    players: [],
+    starters: [],
+    settings: {},
+  }]);
+
+  assert.deepEqual(row.coOwnerIds, ['co-owner']);
+});
+
+test('normalization preserves Sleeper fractional season points', () => {
+  const [row] = normalizeRosters([{
+    roster_id: 7,
+    settings: { fpts: 1617, fpts_decimal: 78 },
+  }]);
+
+  assert.equal(row.record.pointsFor, 1617.78);
 });
 
 test('normalizes matchups and transactions', () => {
@@ -109,6 +132,27 @@ test('normalized live payloads drive projectLeagueIntelligence end to end', () =
 
   assert.equal(projection.players.rosters.length, 2);
   assert.equal(projection.players.rosters[0].starterCount, 2);
+});
+
+test('a Sleeper co-owner resolves the same roster and matchup as the primary owner', () => {
+  const context = buildLeagueIntelligenceContext({
+    sleeperUserId: 'co-owner',
+    rosters: [{
+      roster_id: 1,
+      owner_id: 'primary-owner',
+      co_owners: ['co-owner'],
+      players: ['4034'],
+      starters: ['4034'],
+      settings: { wins: 1, losses: 0, fpts: 100, fpts_decimal: 55 },
+    }],
+    matchups: [{ roster_id: 1, matchup_id: 7, points: 101.4 }],
+    transactions: [],
+  });
+  const projection = projectLeagueIntelligence(context);
+
+  assert.equal(projection.players.myRosterId, 1);
+  assert.equal(projection.matchup.myRosterId, 1);
+  assert.equal(projection.players.rosters[0].record.pointsFor, 100.55);
 });
 
 test('empty league state reports provider-limited rather than inventing signals', () => {

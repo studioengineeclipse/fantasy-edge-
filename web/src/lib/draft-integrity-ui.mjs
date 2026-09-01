@@ -3,8 +3,22 @@ function validDraftSlot(value) {
   return Number.isInteger(slot) && slot > 0 ? slot : null;
 }
 
+export function resolveDraftAnalysisPolicy(policy = null) {
+  const modelEnabled = policy?.modelEnabled === true;
+  return {
+    modelEnabled,
+    models: modelEnabled && Array.isArray(policy?.models)
+      ? policy.models.filter((model) => typeof model === 'string' && model.trim()).map((model) => model.trim())
+      : [],
+    egressPolicyVersion: Number.isInteger(policy?.egressPolicyVersion) && policy.egressPolicyVersion > 0
+      ? policy.egressPolicyVersion
+      : 1,
+  };
+}
+
 export function describeDraftDiscovery({
   isError = false, isLoading = false, hasData = false, errorMessage = null,
+  selectionStatus = null,
 } = {}) {
   if (isError) {
     const detail = typeof errorMessage === 'string' && errorMessage.trim()
@@ -17,6 +31,12 @@ export function describeDraftDiscovery({
   }
   if (isLoading && !hasData) {
     return { status: 'RECOVERING', message: 'Discovering the current Sleeper draft.' };
+  }
+  if (selectionStatus === 'CONFLICT') {
+    return {
+      status: 'IN_DOUBT',
+      message: 'Sleeper reported multiple current drafts with equal authority. Draft selection must be resolved before live observation begins.',
+    };
   }
   return null;
 }

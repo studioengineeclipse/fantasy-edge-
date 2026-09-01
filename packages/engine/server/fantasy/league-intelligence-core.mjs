@@ -49,7 +49,11 @@ export function projectLeagueIntelligence(context) {
   const matchups = latestUnique(context.matchups ?? [], (row) => Number(row.rosterId));
   const transactions = latestUnique(context.transactions ?? [], (row) => String(row.transactionId));
   const sleeperUserId = context.sleeperUserId == null ? null : String(context.sleeperUserId);
-  const myRoster = sleeperUserId ? rosterSnapshots.find((roster) => String(roster.ownerId ?? '') === sleeperUserId) ?? null : null;
+  const rosterClaims = sleeperUserId
+    ? rosterSnapshots.filter((roster) => String(roster.ownerId ?? '') === sleeperUserId
+      || (Array.isArray(roster.coOwnerIds) && roster.coOwnerIds.some((id) => String(id) === sleeperUserId)))
+    : [];
+  const myRoster = rosterClaims.length === 1 ? rosterClaims[0] : null;
   const myMatchup = myRoster ? matchups.find((matchup) => Number(matchup.rosterId) === Number(myRoster.rosterId)) ?? null : null;
   const opponent = myMatchup?.matchupId == null
     ? null

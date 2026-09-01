@@ -25,8 +25,34 @@ export function buildDraftBoard(state) {
 
 export function deriveOnClockDecision(state, omega) {
   const approved = omega?.status === 'CONSENSUS_APPROVED' && omega?.recommendation;
-  if (approved) return { label: 'Ω PICK', player: omega.recommendation, consensus: true, status: omega.status };
-  return { label: 'TOP DETERMINISTIC BOARD', player: state?.candidates?.[0] ?? null, consensus: false, status: omega?.status ?? 'DETERMINISTIC_ONLY' };
+  if (approved) {
+    return {
+      label: 'Ω PICK',
+      player: omega.recommendation,
+      consensus: true,
+      status: omega.status,
+      explanation: '2⊗3⊗1 consensus passed Layer 1 final run.',
+    };
+  }
+
+  const reviewed = omega?.status === 'MODEL_ANSWERED' && omega?.recommendation;
+  if (reviewed) {
+    return {
+      label: 'MODEL REVIEW',
+      player: omega.recommendation,
+      consensus: false,
+      status: omega.status,
+      explanation: 'One authorized model synthesis reviewed the deterministic board; this is not 2⊗3⊗1 consensus.',
+    };
+  }
+
+  return {
+    label: 'TOP DETERMINISTIC BOARD',
+    player: state?.candidates?.[0] ?? null,
+    consensus: false,
+    status: omega?.status ?? 'DETERMINISTIC_ONLY',
+    explanation: 'Deterministic board only — no AI consensus is being fabricated.',
+  };
 }
 
 export function deriveDraftStatusLabel(draft) {

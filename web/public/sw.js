@@ -50,8 +50,10 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const copy = response.clone();
-          void caches.open(SHELL_CACHE).then((cache) => cache.put(OFFLINE_URL, copy));
+          if (response.ok) {
+            const copy = response.clone();
+            void caches.open(SHELL_CACHE).then((cache) => cache.put(OFFLINE_URL, copy));
+          }
           return response;
         })
         .catch(() => caches.match(OFFLINE_URL).then((cached) => cached ?? Response.error())),

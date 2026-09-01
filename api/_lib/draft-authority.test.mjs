@@ -16,7 +16,15 @@ const league = (id, name) => ({
 const MINE = { draft_id: 'draft-mine', league_id: 'L1', season: '2026', status: 'pre_draft', type: 'snake', start_time: 10, settings: { teams: 12, rounds: 15 } };
 const OTHER_LEAGUE = { draft_id: 'draft-other', league_id: 'L2', season: '2026', status: 'drafting', type: 'snake', start_time: 20, settings: { teams: 10, rounds: 15 } };
 
-function harness({ prefs = { sleeperUserId: 'u-123', season: '2026', leagueId: 'L1' }, sleeper = {}, draftClient = {} } = {}) {
+function harness({
+  prefs = { sleeperUserId: 'u-123', season: '2026', leagueId: 'L1' },
+  sleeper = {},
+  draftClient = {},
+  egressAuthority = {
+    state: 'NO_MODEL_CAPABILITY', allowManual: false, allowAutonomous: false,
+    models: [], policyVersion: 1,
+  },
+} = {}) {
   let stored = prefs;
   const fetched = [];
   const service = createFantasyService({
@@ -24,6 +32,7 @@ function harness({ prefs = { sleeperUserId: 'u-123', season: '2026', leagueId: '
     getPrefs: () => stored,
     setPrefs: (value) => { stored = value; },
     openaiApiKey: '',
+    egressAuthority,
     sleeper: {
       getUser: async () => SLEEPER_USER,
       getUserLeagues: async () => [league('L1', 'Mine')],
@@ -69,6 +78,40 @@ test('a draft from another league is never selected for this workspace', async (
   assert.equal(live.primaryDraftId, 'draft-mine');
   assert.ok(live.allowedDraftIds.includes('draft-mine'));
   assert.ok(!live.allowedDraftIds.includes('draft-other'));
+});
+
+test('liveDraft surfaces competing active drafts as an authority conflict', async () => {
+  const activeA = { ...MINE, draft_id: 'draft-a', status: 'drafting', start_time: 100 };
+  const activeB = { ...MINE, draft_id: 'draft-b', status: 'drafting', start_time: 200 };
+  const { service } = harness({
+    sleeper: { getLeagueDrafts: async () => [activeA, activeB] },
+  });
+
+  const live = await service.liveDraft();
+  assert.equal(live.primaryDraftId, null);
+  assert.equal(live.draftSelection, 'CONFLICT');
+  assert.deepEqual(live.candidateDraftIds, ['draft-b', 'draft-a']);
+});
+
+test('liveDraft exposes the exact autonomous analysis policy without exposing egress credentials', async () => {
+  const { service } = harness({
+    egressAuthority: {
+      state: 'AUTONOMOUS_EGRESS_ENABLED',
+      allowManual: true,
+      allowAutonomous: true,
+      models: ['gpt-5.6-terra', 'gpt-5.6-sol'],
+      policyVersion: 1,
+      apiKey: 'server-secret',
+    },
+  });
+
+  const live = await service.liveDraft();
+  assert.deepEqual(live.analysisPolicy, {
+    modelEnabled: true,
+    models: ['gpt-5.6-terra', 'gpt-5.6-sol'],
+    egressPolicyVersion: 1,
+  });
+  assert.ok(!JSON.stringify(live).includes('server-secret'));
 });
 
 test('liveDraft resolves the immutable user roster for downstream slot evidence', async () => {

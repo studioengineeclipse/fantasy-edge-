@@ -142,14 +142,16 @@ test('a completed board is never admissible for another Omega recommendation', a
       status: 'active',
     }];
   }));
+  const snakeSlots = [1, 2, 2, 1, 1, 2, 2, 1];
   const allPicks = Array.from({ length: 8 }, (_, index) => {
     const no = index + 1;
+    const slot = snakeSlots[index];
     return {
       draft_id: 'd1',
       pick_no: no,
       round: Math.ceil(no / 2),
-      draft_slot: no % 2 === 0 ? 2 : 1,
-      roster_id: no % 2 === 0 ? 2 : 1,
+      draft_slot: slot,
+      roster_id: slot,
       player_id: `completed-${no}`,
       metadata: { position: 'RB' },
     };
@@ -403,7 +405,7 @@ test('reaffirmation publishes a monotonic extension and its newest evidence', as
 
 test('confirmation compares full pick authority rather than only pick number and player', async () => {
   const original = pick(1, '100', 1, 1);
-  const correctedAuthority = pick(1, '100', 2, 2);
+  const correctedAuthority = pick(1, '100', 2, 1);
   const { observer } = scripted([
     [original],
     [pick(1, '101')],
@@ -417,7 +419,7 @@ test('confirmation compares full pick authority rather than only pick number and
 
   assert.equal(outcome.recovery, 'CONFIRMED_PROVIDER_CORRECTION');
   assert.equal(observer.state.picks[0].rosterId, 2);
-  assert.equal(observer.state.picks[0].draftSlot, 2);
+  assert.equal(observer.state.picks[0].draftSlot, 1);
 });
 
 test('malformed confirmation reads remain IN_DOUBT instead of escaping validation', async () => {

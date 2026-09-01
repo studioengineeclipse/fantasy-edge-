@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -11,13 +12,31 @@ function versionServiceWorker(): Plugin {
     name: "b1mu-version-service-worker",
     apply: "build",
     closeBundle() {
-      const target = path.resolve(import.meta.dirname, "dist/sw.js");
+      const outputDirectory = path.resolve(import.meta.dirname, "dist");
+      const target = path.join(outputDirectory, "sw.js");
       if (!existsSync(target)) {
         // Never mask a real build failure behind a post-processing error.
         this.warn("sw.js was not emitted; skipping version stamp");
         return;
       }
-      const version = `${Date.now().toString(36)}-${process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) ?? "local"}`;
+      const files: string[] = [];
+      const visit = (directory: string) => {
+        for (const entry of readdirSync(directory).sort()) {
+          const absolute = path.join(directory, entry);
+          if (statSync(absolute).isDirectory()) visit(absolute);
+          else files.push(absolute);
+        }
+      };
+      visit(outputDirectory);
+
+      const identity = createHash("sha256");
+      for (const file of files.sort()) {
+        identity.update(path.relative(outputDirectory, file).split(path.sep).join("/"));
+        identity.update("\0");
+        identity.update(readFileSync(file));
+        identity.update("\0");
+      }
+      const version = `content-${identity.digest("hex").slice(0, 16)}`;
       writeFileSync(target, readFileSync(target, "utf8").replaceAll("__BUILD_VERSION__", version), "utf8");
     },
   };

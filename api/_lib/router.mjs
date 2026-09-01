@@ -8,7 +8,7 @@
 
 import { buildLeagueIntelligenceContext } from '@b1mu/engine/sleeper-normalize';
 import { projectLeagueIntelligence } from '@b1mu/engine/league-intelligence-core';
-import { selectPrimaryDraft } from '@b1mu/engine/live-draft-projection';
+import { resolvePrimaryDraftSelection, selectPrimaryDraft } from '@b1mu/engine/live-draft-projection';
 import {
   REQUIREMENT, observeSource, rollupEvidence, unwrapObserved,
 } from '@b1mu/engine/source-evidence';
@@ -456,15 +456,27 @@ export function createFantasyService(deps) {
     async liveDraft() {
       requireSession();
       const authority = await resolveDraftAuthority();
-      const primary = selectPrimaryDraft(authority.drafts);
+      const selection = resolvePrimaryDraftSelection(authority.drafts);
+      const primary = selection.draft;
       return {
         drafts: authority.drafts,
         allowedDraftIds: authority.allowedDraftIds,
         leagueId: authority.league.league_id,
         primaryDraftId: primary?.draft_id ?? null,
         status: primary?.status ?? null,
+        draftSelection: selection.status,
+        candidateDraftIds: selection.candidates.map((draft) => String(draft.draft_id)),
         userRosterId: authority.userRosterId,
         userRosterStatus: authority.userRosterStatus,
+        analysisPolicy: {
+          modelEnabled: Boolean(deps.egressAuthority?.allowAutonomous),
+          models: deps.egressAuthority?.allowAutonomous && Array.isArray(deps.egressAuthority?.models)
+            ? [...deps.egressAuthority.models]
+            : [],
+          egressPolicyVersion: Number.isInteger(deps.egressAuthority?.policyVersion)
+            ? deps.egressAuthority.policyVersion
+            : 1,
+        },
         // The recovered SSE runtime needs an always-on process; this
         // deployment observes the draft from the browser instead.
         transport: 'CLIENT_POLLING',

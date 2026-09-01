@@ -105,3 +105,41 @@ test('draft discovery failure is visibly degraded and distinct from observed no-
   assert.equal(loading.status, 'RECOVERING');
   assert.equal(observedNone, null, 'only a successful observation may fall through to no-current-draft copy');
 });
+
+test('multiple equally authoritative drafts surface IN_DOUBT instead of looking like no draft', () => {
+  const conflict = describeDraftDiscovery({
+    isError: false,
+    isLoading: false,
+    hasData: true,
+    selectionStatus: 'CONFLICT',
+  });
+
+  assert.equal(conflict.status, 'IN_DOUBT');
+  assert.match(conflict.message, /multiple current drafts/i);
+  assert.match(conflict.message, /selection/i);
+});
+
+test('browser analysis policy exactly mirrors the public backend authority envelope', async () => {
+  const module = await import('./draft-integrity-ui.mjs');
+  const enabled = module.resolveDraftAnalysisPolicy?.({
+    modelEnabled: true,
+    models: ['gpt-5.6-terra', 'gpt-5.6-sol'],
+    egressPolicyVersion: 3,
+  });
+  const disabled = module.resolveDraftAnalysisPolicy?.({
+    modelEnabled: false,
+    models: ['must-not-run'],
+    egressPolicyVersion: 3,
+  });
+
+  assert.deepEqual(enabled, {
+    modelEnabled: true,
+    models: ['gpt-5.6-terra', 'gpt-5.6-sol'],
+    egressPolicyVersion: 3,
+  });
+  assert.deepEqual(disabled, {
+    modelEnabled: false,
+    models: [],
+    egressPolicyVersion: 3,
+  });
+});

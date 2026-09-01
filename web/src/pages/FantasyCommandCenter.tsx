@@ -25,7 +25,7 @@ import { Login } from "@/pages/Login";
 import { useAuth } from "@/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { useLiveDraft } from "@/lib/use-live-draft";
-import { describeDraftDiscovery } from "@/lib/draft-integrity-ui.mjs";
+import { describeDraftDiscovery, resolveDraftAnalysisPolicy } from "@/lib/draft-integrity-ui.mjs";
 import { deviceStore } from "@/lib/device";
 import type { ProjectionEnvelope, Workspace } from "@/lib/device-store.mjs";
 import {
@@ -251,11 +251,13 @@ export default function FantasyCommandCenter() {
   const intelligence = (intelligenceQuery.data ?? null) as IntelligenceData | null;
   const draftInitial = liveDraftQuery.data as any;
   const draftId = draftInitial?.primaryDraftId ?? null;
+  const draftAnalysisPolicy = resolveDraftAnalysisPolicy(draftInitial?.analysisPolicy);
   const draftDiscoveryHealth = describeDraftDiscovery({
     isError: liveDraftQuery.isError,
     isLoading: liveDraftQuery.isLoading,
     hasData: liveDraftQuery.data != null,
     errorMessage: liveDraftQuery.error instanceof Error ? liveDraftQuery.error.message : null,
+    selectionStatus: draftInitial?.draftSelection ?? null,
   });
 
   const draft = useLiveDraft({
@@ -266,6 +268,9 @@ export default function FantasyCommandCenter() {
     leagueId: preferencesQuery.data?.leagueId ?? null,
     enabled: Boolean(user && draftId),
     askDraftOmega: (input) => draftAskMutation.mutateAsync(input),
+    modelEnabled: draftAnalysisPolicy.modelEnabled,
+    models: draftAnalysisPolicy.models,
+    egressPolicyVersion: draftAnalysisPolicy.egressPolicyVersion,
   });
   const isDraftLive = !draft.state?.draftCompleted
     && ["drafting", "pre_draft"].includes(String(draft.state?.status ?? draftInitial?.status ?? ""));
@@ -469,7 +474,7 @@ export default function FantasyCommandCenter() {
           : <div className="grid min-h-[calc(100dvh-9rem)] grid-cols-[minmax(0,1fr)_minmax(360px,.82fr)] gap-5">
               <section className="min-w-0 overflow-hidden border border-white/10 bg-[#0d131e] p-5 xl:p-7">{routeContent}<DeviceRecord history={deviceHistory} /></section>
               <aside className="overflow-hidden border border-white/10 bg-[#0d131e]">
-                <div className="flex items-center justify-between border-b border-white/10 px-4 py-3"><div><p className="text-[10px] font-bold uppercase tracking-[.16em] text-slate-500">Real Sleeper</p><p className="text-sm font-semibold">Draft and league actions stay there</p></div><a href="https://sleeper.app/" target="_blank" rel="noreferrer" className="text-cyan-300"><ExternalLink className="h-4 w-4" /></a></div>
+                <div className="flex items-center justify-between border-b border-white/10 px-4 py-3"><div><p className="text-[10px] font-bold uppercase tracking-[.16em] text-slate-500">Real Sleeper</p><p className="text-sm font-semibold">Draft and league actions stay there</p></div><a href="https://sleeper.app/" target="_blank" rel="noreferrer" aria-label="Open Sleeper" className="grid h-11 w-11 place-items-center text-cyan-300"><ExternalLink className="h-4 w-4" /></a></div>
                 <div className="grid h-[calc(100%-65px)] min-h-[560px] place-items-center p-6 text-center">
                   <div>
                     <p className="text-sm leading-6 text-slate-400">Sleeper is the action surface. This workspace reads it and never writes to it.</p>
@@ -491,7 +496,7 @@ export default function FantasyCommandCenter() {
         {NAV.map((item) => {
           const Icon = item.icon;
           const draftActive = item.name === "Draft" && isDraftLive;
-          return <button key={item.name} onClick={() => setRoute(item.name)} className={`flex min-w-[58px] flex-1 flex-col items-center gap-0.5 px-1 py-1 text-[9px] ${route === item.name ? "text-cyan-300" : draftActive ? "text-cyan-400" : "text-slate-500"}`}><Icon className="h-4 w-4" /><span className="whitespace-nowrap">{draftActive ? "● Draft" : item.name.replace("Ω ", "")}</span></button>;
+          return <button key={item.name} onClick={() => setRoute(item.name)} className={`flex min-h-11 min-w-[58px] flex-1 flex-col items-center justify-center gap-0.5 px-1 py-1 text-[9px] ${route === item.name ? "text-cyan-300" : draftActive ? "text-cyan-400" : "text-slate-500"}`}><Icon className="h-4 w-4" /><span className="whitespace-nowrap">{draftActive ? "● Draft" : item.name.replace("Ω ", "")}</span></button>;
         })}
       </nav>
     </div>

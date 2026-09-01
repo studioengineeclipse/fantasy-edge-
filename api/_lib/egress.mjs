@@ -73,7 +73,18 @@ export function resolveEgressAuthority({
   approvedPolicyHash = null,
 } = {}) {
   const policyHash = egressPolicyHash();
-  const deny = (state) => ({ state, allowManual: false, allowAutonomous: false, policyHash, apiKey: '' });
+  const policyMetadata = {
+    models: [...AI_EGRESS_POLICY.models],
+    policyVersion: AI_EGRESS_POLICY.version,
+  };
+  const deny = (state) => ({
+    state,
+    allowManual: false,
+    allowAutonomous: false,
+    policyHash,
+    apiKey: '',
+    ...policyMetadata,
+  });
 
   if (!openaiApiKey) return deny(EGRESS_STATE.NO_MODEL_CAPABILITY);
 
@@ -94,6 +105,7 @@ export function resolveEgressAuthority({
     allowAutonomous,
     policyHash,
     apiKey: openaiApiKey,
+    ...policyMetadata,
   };
 }
 

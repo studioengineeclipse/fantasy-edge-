@@ -4,8 +4,12 @@
 import { readConfig } from './_lib/config.mjs';
 import { resolveEgressAuthority } from './_lib/egress.mjs';
 
-export default function handler() {
+export function handler() {
   const config = readConfig();
+  const sourceRevision = typeof process.env.VERCEL_GIT_COMMIT_SHA === 'string'
+    && /^[0-9a-f]{40}$/i.test(process.env.VERCEL_GIT_COMMIT_SHA)
+    ? process.env.VERCEL_GIT_COMMIT_SHA.toLowerCase()
+    : 'UNKNOWN';
   return Response.json(
     {
       ok: true,
@@ -13,6 +17,7 @@ export default function handler() {
       service: 'b1mu-fantasy-edge',
       setupRequired: config.setupRequired,
       missing: config.missing,           // names only, never values
+      sourceRevision,
       // Reports the authority state precisely, so "we have a key" is never
       // mistaken for "we may transmit".
       aiEgress: resolveEgressAuthority({
@@ -26,3 +31,5 @@ export default function handler() {
     { headers: { 'cache-control': 'no-store' } },
   );
 }
+
+export default { fetch: handler };

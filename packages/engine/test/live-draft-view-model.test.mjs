@@ -29,6 +29,22 @@ test('on-clock decision distinguishes consensus recommendation from deterministi
   assert.equal(approved.consensus, true);
 });
 
+test('a single model answer is shown as model review, not consensus or deterministic output', () => {
+  const modelRecommendation = {
+    playerId: 'p4', name: 'Delta', position: 'WR', team: 'DAL',
+  };
+  const reviewed = deriveOnClockDecision(state, {
+    status: 'MODEL_ANSWERED',
+    recommendation: modelRecommendation,
+  });
+
+  assert.equal(reviewed.label, 'MODEL REVIEW');
+  assert.equal(reviewed.player.playerId, 'p4');
+  assert.equal(reviewed.consensus, false);
+  assert.match(reviewed.explanation, /one authorized model synthesis/i);
+  assert.match(reviewed.explanation, /not 2⊗3⊗1 consensus/i);
+});
+
 test('draft status label elevates the permanent Draft tab only for armed/live states', () => {
   assert.equal(deriveDraftStatusLabel({ status: 'drafting' }), '● LIVE DRAFT Ω');
   assert.equal(deriveDraftStatusLabel({ status: 'pre_draft' }), '● LIVE DRAFT Ω');

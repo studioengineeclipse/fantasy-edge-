@@ -78,6 +78,15 @@ test('autonomous egress requires both flags', () => {
   assert.equal(both.allowAutonomous, true);
 });
 
+test('resolved authority carries the model set and policy version used by autonomous analysis', () => {
+  const authority = resolveEgressAuthority({
+    openaiApiKey: 'sk', egressEnabled: true, autonomousEgressEnabled: true,
+  });
+
+  assert.deepEqual(authority.models, ['gpt-5.6-terra', 'gpt-5.6-sol']);
+  assert.equal(authority.policyVersion, 1);
+});
+
 test('a stale approved policy hash fails closed', () => {
   const authority = resolveEgressAuthority({
     openaiApiKey: 'sk', egressEnabled: true, autonomousEgressEnabled: true,

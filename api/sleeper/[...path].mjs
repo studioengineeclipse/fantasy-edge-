@@ -9,7 +9,7 @@ import { readConfig } from '../_lib/config.mjs';
 import { readSession } from '../_lib/session.mjs';
 import { handleSleeperProxy } from '../_lib/sleeper-proxy.mjs';
 
-export default async function handler(request) {
+export async function handler(request) {
   const config = readConfig();
   const url = new URL(request.url);
 
@@ -27,3 +27,5 @@ export default async function handler(request) {
       : readSession(config.sessionSecret, request.headers.get('cookie'))),
   });
 }
+
+export default { fetch: handler };

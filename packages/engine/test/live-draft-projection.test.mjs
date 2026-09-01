@@ -16,19 +16,35 @@ test('active drafting state outranks upcoming and completed drafts', () => {
   assert.equal(selectPrimaryDraft(drafts)?.draft_id, 'live');
 });
 
-test('when no draft is active, nearest upcoming draft wins before latest completed history', () => {
+test('when no draft is active, one upcoming draft wins before completed history', () => {
   const drafts = [
     { draft_id: 'done', status: 'complete', start_time: 200 },
-    { draft_id: 'later', status: 'pre_draft', start_time: 500 },
     { draft_id: 'soon', status: 'pre_draft', start_time: 300 },
   ];
   assert.equal(selectPrimaryDraft(drafts)?.draft_id, 'soon');
+});
+
+test('competing upcoming drafts require explicit selection', () => {
+  const drafts = [
+    { draft_id: 'later', status: 'pre_draft', start_time: 500 },
+    { draft_id: 'soon', status: 'pre_draft', start_time: 300 },
+  ];
+  assert.equal(selectPrimaryDraft(drafts), null);
 });
 
 test('completed-only history is never substituted as the current draft', () => {
   const drafts = [
     { draft_id: 'done-new', status: 'complete', start_time: 500 },
     { draft_id: 'done-old', status: 'complete', start_time: 200 },
+  ];
+
+  assert.equal(selectPrimaryDraft(drafts), null);
+});
+
+test('competing active drafts require explicit selection instead of silently choosing one', () => {
+  const drafts = [
+    { draft_id: 'live-newer', status: 'drafting', start_time: 500 },
+    { draft_id: 'live-older', status: 'drafting', start_time: 200 },
   ];
 
   assert.equal(selectPrimaryDraft(drafts), null);

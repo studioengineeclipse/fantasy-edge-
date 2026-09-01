@@ -103,7 +103,10 @@ ok = gate('tests', 'node', [
   'web/src/lib/analysis-lease.test.mjs',
   'web/src/lib/device-boundary.test.mjs',
   'web/src/components/nav-contract.test.mjs',
+  'web/src/components/live-draft-accessibility.test.mjs',
+  'web/src/lib/service-worker.test.mjs',
   'web/src/shared/sync-status.test.mjs',
+  'api/function-contract.test.mjs',
   'api/_lib/draft-authority.test.mjs',
   'api/_lib/sleeper-adapter.test.mjs',
 ]) && ok;

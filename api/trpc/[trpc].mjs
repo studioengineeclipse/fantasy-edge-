@@ -9,7 +9,17 @@ import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { readConfig, setupRequiredPayload } from '../_lib/config.mjs';
 import { appRouter, buildContext } from '../_lib/trpc-app.mjs';
 
-export default async function handler(request) {
+export function formatTrpcErrorLog({ error, path }) {
+  const safePath = typeof path === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(path)
+    ? path
+    : '<invalid-path>';
+  const safeCode = typeof error?.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(error.code)
+    ? error.code
+    : 'UNKNOWN';
+  return `[trpc] ${safePath}: ${safeCode}`;
+}
+
+export async function handler(request) {
   const config = readConfig();
 
   // Without credentials there is no session to verify, so every authenticated
@@ -34,8 +44,9 @@ export default async function handler(request) {
     }),
     onError({ error, path }) {
       // Never log request bodies or cookies: they carry the session and the
-      // operator's workspace identity.
-      console.error(`[trpc] ${path ?? '<no-path>'}: ${error.code} ${error.message}`);
+      // operator's workspace identity. Exception messages are omitted too:
+      // authorization errors can contain league and draft selectors.
+      console.error(formatTrpcErrorLog({ error, path }));
     },
   });
 
@@ -45,3 +56,5 @@ export default async function handler(request) {
 
   return new Response(response.body, { status: response.status, headers });
 }
+
+export default { fetch: handler };

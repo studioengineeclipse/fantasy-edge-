@@ -6,7 +6,7 @@ import { constantTimeEqual, createSessionCookie } from '../_lib/session.mjs';
 
 const headers = { 'cache-control': 'no-store' };
 
-export default async function handler(request) {
+export async function handler(request) {
   if (request.method !== 'POST') {
     return Response.json({ ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: 'POST required' } }, { status: 405, headers });
   }
@@ -32,3 +32,5 @@ export default async function handler(request) {
     { status: 200, headers: { ...headers, 'set-cookie': createSessionCookie(config.sessionSecret, { secure: config.secureCookies }) } },
   );
 }
+
+export default { fetch: handler };

@@ -4,6 +4,7 @@
 import { sha256Hex } from '@b1mu/hash';
 
 const CORE_POSITIONS = ['QB', 'RB', 'WR', 'TE'];
+const SUPPORTED_DRAFT_TYPES = new Set(['snake', 'linear']);
 
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -77,13 +78,15 @@ export class DraftPickIntegrityError extends Error {
  * prefix 1..n. Sorting is safe only after uniqueness, range and completeness
  * have been established.
  */
-export function validateDraftPickSequence(picks, totalPicks = null, expectedDraftId = null) {
+export function validateDraftPickSequence(picks, totalPicks = null, expectedDraftId = null, geometry = null) {
   if (!Array.isArray(picks)) {
     throw new DraftPickIntegrityError('Draft picks must be an array');
   }
 
   const limit = totalPicks == null ? null : finiteNumber(totalPicks, null);
   const draftId = expectedDraftId == null ? null : String(expectedDraftId);
+  const teams = positiveInteger(geometry?.teams);
+  const draftType = geometry?.draftType == null ? null : String(geometry.draftType);
   const seen = new Set();
   const seenPlayers = new Set();
   const ordered = [];
@@ -120,6 +123,27 @@ export function validateDraftPickSequence(picks, totalPicks = null, expectedDraf
         kind: 'DUPLICATE', pickNo, totalPicks: limit,
       });
     }
+
+    if (teams != null && draftType != null) {
+      const expectedRound = draftRoundForPick(pickNo, teams);
+      const actualRound = finiteNumber(pick?.round, null);
+      if (!Number.isInteger(actualRound) || actualRound !== expectedRound) {
+        throw new DraftPickIntegrityError(
+          `Draft pick ${pickNo} reports round ${actualRound ?? String(pick?.round)}; expected ${expectedRound}`,
+          { kind: 'ROUND_MISMATCH', pickNo, expected: expectedRound, actual: actualRound },
+        );
+      }
+
+      const expectedSlot = draftSlotForPick(pickNo, teams, draftType);
+      const actualSlot = finiteNumber(pick?.draft_slot, null);
+      if (!Number.isInteger(actualSlot) || actualSlot !== expectedSlot) {
+        throw new DraftPickIntegrityError(
+          `Draft pick ${pickNo} reports draft slot ${actualSlot ?? String(pick?.draft_slot)}; expected ${expectedSlot}`,
+          { kind: 'SLOT_MISMATCH', pickNo, expected: expectedSlot, actual: actualSlot },
+        );
+      }
+    }
+
     seen.add(pickNo);
     ordered.push(pick);
   }
@@ -139,8 +163,20 @@ export function validateDraftPickSequence(picks, totalPicks = null, expectedDraf
   return ordered;
 }
 
-function teamsForDraft(draft) {
-  return Math.max(1, finiteNumber(draft?.settings?.teams, 0) || Object.keys(draft?.slot_to_roster_id ?? {}).length || 1);
+function requireDraftGeometry(draft) {
+  const teams = positiveInteger(draft?.settings?.teams);
+  if (teams == null) {
+    throw new DraftPickIntegrityError('Draft settings must declare a positive integer team count', {
+      kind: 'INVALID_DRAFT_GEOMETRY', field: 'teams', actual: draft?.settings?.teams ?? null,
+    });
+  }
+  const rounds = positiveInteger(draft?.settings?.rounds);
+  if (rounds == null) {
+    throw new DraftPickIntegrityError('Draft settings must declare a positive integer round count', {
+      kind: 'INVALID_DRAFT_GEOMETRY', field: 'rounds', actual: draft?.settings?.rounds ?? null,
+    });
+  }
+  return { teams, rounds };
 }
 
 export const SLOT_EVIDENCE_STATE = Object.freeze({
@@ -161,7 +197,7 @@ export const SLOT_EVIDENCE_STATE = Object.freeze({
 export function classifyDraftSlotEvidence({
   draft, sleeperUserId = null, userRosterId = null, userRosterStatus = null,
 }) {
-  const teams = teamsForDraft(draft);
+  const teams = positiveInteger(draft?.settings?.teams) ?? 0;
   const rawDirect = sleeperUserId ? draft?.draft_order?.[sleeperUserId] : null;
   const hasDirectClaim = rawDirect !== null && rawDirect !== undefined && rawDirect !== '';
   const directSlot = hasDirectClaim ? finiteNumber(rawDirect, null) : null;
@@ -373,18 +409,29 @@ export function createDraftState({
       actualLeagueId: observedLeagueId || null,
     });
   }
-  const teams = teamsForDraft(draft);
-  const rounds = Math.max(1, finiteNumber(draft?.settings?.rounds, 1) ?? 1);
+  const draftType = String(draft?.type ?? '').toLowerCase();
+  if (!SUPPORTED_DRAFT_TYPES.has(draftType)) {
+    throw new DraftPickIntegrityError(`Draft type ${draftType || 'unknown'} is not supported by pick-clock reconstruction`, {
+      kind: 'UNSUPPORTED_DRAFT_TYPE', draftType: draftType || null,
+    });
+  }
+  const { teams, rounds } = requireDraftGeometry(draft);
   const totalPicks = teams * rounds;
   const sortedRawPicks = validateDraftPickSequence(
     picks,
     totalPicks,
     authorizedDraftId ?? observedDraftId ?? null,
+    { teams, draftType },
   );
+  if (draft?.status === 'complete' && sortedRawPicks.length !== totalPicks) {
+    throw new DraftPickIntegrityError('Completed draft has an incomplete authoritative pick history', {
+      kind: 'INCOMPLETE_COMPLETE_DRAFT', observedPicks: sortedRawPicks.length, totalPicks,
+    });
+  }
   const currentPickNo = Math.min(totalPicks + 1, sortedRawPicks.length + 1);
   const draftCompleted = sortedRawPicks.length === totalPicks || draft?.status === 'complete';
   const onClockDraftSlot = !draftCompleted && currentPickNo <= totalPicks
-    ? draftSlotForPick(currentPickNo, teams, draft?.type)
+    ? draftSlotForPick(currentPickNo, teams, draftType)
     : null;
   const slotEvidence = classifyDraftSlotEvidence({
     draft, sleeperUserId, userRosterId, userRosterStatus,
@@ -393,7 +440,7 @@ export function createDraftState({
   const myRosterId = positiveInteger(userRosterId);
   const userOnClock = draft?.status === 'drafting' && userSlot != null && onClockDraftSlot === userSlot;
   const userPicksAway = !draftCompleted && currentPickNo <= totalPicks
-    ? nextUserPickDistance({ currentPickNo, totalPicks, teams, draftType: draft?.type, userSlot })
+    ? nextUserPickDistance({ currentPickNo, totalPicks, teams, draftType, userSlot })
     : null;
   const summarizedPicks = sortedRawPicks.map((pick) => pickSummary(pick, playerMap));
   const candidates = buildCandidates({ draft, picks: sortedRawPicks, playerMap, myRosterId });
@@ -402,7 +449,7 @@ export function createDraftState({
     draftId: String(draft?.draft_id ?? ''),
     leagueId: draft?.league_id == null ? null : String(draft.league_id),
     season: draft?.season == null ? null : String(draft.season),
-    type: draft?.type ?? 'unknown',
+    type: draftType,
     status: draft?.status ?? 'unknown',
     startTime: finiteNumber(draft?.start_time, null),
     teams,
